@@ -1263,5 +1263,18 @@ async def test_v2_sync_budget_capture_and_2d_scan(dut):
     scan2_stop = True
     await s2_task
 
+    # 6. Subsequent 1D failing scan clears stale scan2_x_idx -> first_fail_x_idx == 0
+    dut.uio_in.value = 0x00
+    assert (await send_cmd(dut, UART_OP_CFG_SCAN, req_id=217, arg0=0, arg1=1, arg2=2, arg3=0x01))[2] == 0
+    assert (await send_cmd(dut, UART_OP_START_SCAN, req_id=218, arg0=0))[2] == 0
+    for _ in range(100):
+        await ClockCycles(dut.clk, 20)
+        if ((int(dut.uo_out.value) >> 6) & 0x3) == 0x2:
+            break
+    else:
+        raise AssertionError("Follow-up 1D scan did not complete")
+    f2 = await send_cmd(dut, UART_OP_READ_SCAN_FAIL, req_id=219, arg0=2)
+    assert f2[2] == 0 and (f2[3] & 0x0F) == 0, f"stale first_fail_x_idx leaked into 1D scan: 0x{f2[3]:02x}"
+
 
 

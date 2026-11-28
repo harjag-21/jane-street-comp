@@ -158,7 +158,7 @@ module protocol_sequencer #(
   assign event_head_ts_o  = (ev_count != 0) ? ev_ts[ev_rptr]  : 16'h0000;
   assign trial_active_o   = (eng_state_o == ENG_RUN);
 
-  always @(posedge clk) begin
+  always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       for (idx = 0; idx < PROG_DEPTH; idx = idx + 1) begin
         imem[idx] <= 16'h0000;
@@ -208,8 +208,8 @@ module protocol_sequencer #(
       end
 
       // Event FIFO pointer and count update (explicit MARK or hardware edge capture).
-      if (do_ev) begin
-        last_mark_tag_o <= ev_payload;
+      if (do_mark) begin
+        last_mark_tag_o <= mark_payload;
       end
       if (do_push) begin
         ev_tag[ev_wptr] <= ev_payload;
@@ -256,7 +256,9 @@ module protocol_sequencer #(
           tx_reg           <= 8'h00;
           tx_lsb_first     <= 1'b0;
           tx_od            <= 1'b0;
-          cap_prev         <= uio_eff;
+          sync_d1          <= uio_in;
+          sync_d2          <= uio_in;
+          cap_prev         <= uio_in;
           ev_wptr          <= {EVENT_PTR_W{1'b0}};
           ev_rptr          <= {EVENT_PTR_W{1'b0}};
           ev_count         <= {(EVENT_PTR_W+1){1'b0}};
@@ -270,7 +272,9 @@ module protocol_sequencer #(
         stop_reason_o    <= STOP_CYCLE_LIMIT;
       end else begin
         // ENG_RUN
-        cap_prev    <= uio_eff;
+        if (!do_mark) begin
+          cap_prev  <= uio_eff;
+        end
         cycle_cnt_o <= cycle_cnt_o + 16'd1;
 
         if (wait_cnt != 12'd0) begin

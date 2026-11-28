@@ -1,6 +1,6 @@
 # Dynamic Timing-Contract Verification Report
 
-- **Timestamp (UTC):** 2026-11-16T16:37:48.416485+00:00
+- **Timestamp (UTC):** 2026-11-27T17:52:23.508666+00:00
 - **Evidence class:** `rtl_simulation_timing_contract_audit`
 - **Checks passed:** `13/13`
 

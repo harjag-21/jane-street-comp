@@ -817,6 +817,26 @@ class TimingExplorerTests(unittest.TestCase):
         self.assertEqual(verify_program_safety(spi2d, run_param=4, run_param2=4)["verdict"], "SAFE_TO_RUN")
         self.assertEqual(verify_program_safety([insn("JMP", 0)], cycle_budget=0)["verdict"], "UNSAFE")
         self.assertEqual(verify_program_safety([insn("JMP", 0)], cycle_budget=20)["verdict"], "SAFE_WITH_BUDGET")
+        uart_mb, _ = build_uart_tx_multibyte_program([0xA3, 0x5C])
+        self.assertEqual(verify_program_safety(uart_mb)["verdict"], "SAFE_TO_RUN")
+        loop_od_bypass = assemble([
+            "SETCOUNT 0, 255",
+            "loop_od:",
+            "NOP",
+            "NOP",
+            "NOP",
+            "NOP",
+            "LOOP 0, loop_od",
+            "OUT 0x03",
+            "OE 0x03",
+            "NOP",
+            "HALT 0",
+        ])
+        self.assertEqual(verify_program_safety(loop_od_bypass, open_drain_pins=(0, 1))["verdict"], "UNSAFE")
+        self.assertEqual(
+            verify_program_safety([insn("OUT", 0x01), insn("NOP", 0)], cycle_budget=100)["verdict"],
+            "UNSAFE",
+        )
 
         # Raw vs 2-FF sync boundary shift (+2 cycles exact)
         sync_rep = run_sync_robustness_study(delays_ns=(25,))

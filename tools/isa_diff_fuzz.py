@@ -107,7 +107,7 @@ module tb_diff_sequencer;
   endtask
 
   reg [1023:0] stim_path;
-  integer fd, rc, seed_id, nwords, rparam, rparam2, sync_m, budget_c, cap_m, cap_md, max_steps;
+  integer fd, rc, seed_id, nwords, rparam, rparam2, sync_m, budget_c, cap_m, cap_md, init_uio, max_steps;
   integer i, w, pin_v, do_halt, pop_i;
   initial begin
     if (!$value$plusargs("STIM=%s", stim_path)) begin
@@ -119,8 +119,8 @@ module tb_diff_sequencer;
       $display("ERR cannot open +STIM");
       $finish;
     end
-    while ($fscanf(fd, "%d %d %d %d %x %d %x %d %d",
-                   seed_id, nwords, rparam, rparam2, sync_m, budget_c, cap_m, cap_md, max_steps) == 9) begin
+    while ($fscanf(fd, "%d %d %d %d %x %d %x %d %x %d",
+                   seed_id, nwords, rparam, rparam2, sync_m, budget_c, cap_m, cap_md, init_uio, max_steps) == 10) begin
       rst_n = 1'b0;
       prog_we = 1'b0;
       cmd_start = 1'b0;
@@ -145,7 +145,8 @@ module tb_diff_sequencer;
       end
       prog_we = 1'b0;
 
-      // Start pulse
+      // Start pulse with optional non-zero idle uio_in
+      uio_in = init_uio[7:0];
       cmd_start = 1'b1;
       cmd_param = rparam[11:0];
       cmd_param2 = rparam2[11:0];
@@ -252,8 +253,10 @@ class SequencerRefModel:
         cycle_budget: int = 0,
         cap_mask: int = 0,
         cap_mode: int = 0,
+        init_uio_in: int = 0,
     ) -> None:
         assert self.eng_state != ENG_RUN
+        init_v = init_uio_in & 0xFF
         self.eng_state = ENG_RUN
         self.pc = 0
         self.last_sample = 0
@@ -274,9 +277,9 @@ class SequencerRefModel:
         self.tx_reg = 0
         self.tx_lsb_first = 0
         self.tx_od = 0
-        self.sync_d1 = 0
-        self.sync_d2 = 0
-        self.cap_prev = 0
+        self.sync_d1 = init_v
+        self.sync_d2 = init_v
+        self.cap_prev = init_v
         self.ev_fifo = []
         self.event_overflow = 0
 
@@ -285,8 +288,9 @@ class SequencerRefModel:
             return None
         return self.ev_fifo.pop(0)
 
-    def _push_ev(self, tag: int, ts: int) -> None:
-        self.last_mark_tag = tag & 0xFF
+    def _push_ev(self, tag: int, ts: int, *, is_mark: bool = True) -> None:
+        if is_mark:
+            self.last_mark_tag = tag & 0xFF
         if len(self.ev_fifo) < EVENT_DEPTH:
             self.ev_fifo.append((tag & 0xFF, ts & 0xFFFF))
         else:
@@ -330,14 +334,14 @@ class SequencerRefModel:
         imm = w & 0xFFF
         do_mark = (self.wait_cnt == 0) and (op == 0x9)
         prev_cap = self.cap_prev
-        self.cap_prev = uio_eff
-
-        if not do_mark and self.cfg_cap_mode != 0 and self.cfg_cap_mask != 0:
-            diff = (uio_eff ^ prev_cap) & self.cfg_cap_mask
-            rise = (diff & uio_eff) if (self.cfg_cap_mode & 1) else 0
-            fall = (diff & (~uio_eff & 0xFF)) if (self.cfg_cap_mode & 2) else 0
-            if (rise | fall) != 0:
-                self._push_ev(uio_eff, pre_cycle)
+        if not do_mark:
+            self.cap_prev = uio_eff
+            if self.cfg_cap_mode != 0 and self.cfg_cap_mask != 0:
+                diff = (uio_eff ^ prev_cap) & self.cfg_cap_mask
+                rise = (diff & uio_eff) if (self.cfg_cap_mode & 1) else 0
+                fall = (diff & (~uio_eff & 0xFF)) if (self.cfg_cap_mode & 2) else 0
+                if (rise | fall) != 0:
+                    self._push_ev(uio_eff, pre_cycle, is_mark=False)
 
         if self.wait_cnt != 0:
             if self.wait_edge_active:
@@ -502,7 +506,7 @@ class SequencerRefModel:
             self.uio_oe = 0
 
 
-def generate_test_case(seed: int) -> Tuple[List[int], int, int, int, int, int, int, List[Tuple[int, int]]]:
+def generate_test_case(seed: int) -> Tuple[List[int], int, int, int, int, int, int, int, List[Tuple[int, int]]]:
     """Generate a guaranteed-terminating program exercising directed boundary corners + randomized mixes."""
     rng = random.Random(20261118 + seed)
     words: List[int] = []
@@ -511,6 +515,7 @@ def generate_test_case(seed: int) -> Tuple[List[int], int, int, int, int, int, i
     cycle_budget = 0
     cap_mask = 0
     cap_mode = 0
+    init_uio_in = 0
     # Directed corner seeds 0..8 ensure every edge case is guaranteed covered, plus 9..N random stress
     if seed == 0:
         # WAIT(0), WAIT(4095) max wait, WAIT_PARAM saturation (4090+10->4095), HALT keep_oe=1
@@ -615,6 +620,7 @@ def generate_test_case(seed: int) -> Tuple[List[int], int, int, int, int, int, i
         sync_mask = 0xA8
         cap_mask = 0x0F
         cap_mode = 3
+        init_uio_in = 0xAA
     else:
         run_param = rng.choice([0, 1, 3, 7, 15, 250, 4092])
         run_param2 = rng.choice([0, 2, 5, 11, 200])
@@ -724,11 +730,22 @@ def generate_test_case(seed: int) -> Tuple[List[int], int, int, int, int, int, i
     max_steps = 30000
     schedule: List[Tuple[int, int]] = []
     inject_halt_at: Optional[int] = 2 if seed == 5 else (12 if seed == 7 else None)
+    if seed >= 9 and (sync_mask != 0 or cap_mask != 0):
+        init_uio_in = rng.randint(0, 255)
     for t in range(max_steps):
-        pin_v = rng.randint(0, 255)
+        if seed == 8:
+            # Hold init_uio_in=0xAA before t=12, flip pin 0 on exact OP_MARK cycle t=12, hold steady at t=13, flip at t=15
+            if t < 12:
+                pin_v = 0xAA
+            elif t < 15:
+                pin_v = 0xAB
+            else:
+                pin_v = 0xAF
+        else:
+            pin_v = rng.randint(0, 255)
         do_h = 1 if (inject_halt_at is not None and t == inject_halt_at) else 0
         schedule.append((pin_v, do_h))
-    return words, run_param, run_param2, sync_mask, cycle_budget, cap_mask, cap_mode, schedule
+    return words, run_param, run_param2, sync_mask, cycle_budget, cap_mask, cap_mode, init_uio_in, schedule
 
 
 def run_differential_suite(num_seeds: int = 120) -> Dict[str, Any]:
@@ -771,6 +788,7 @@ def run_differential_suite(num_seeds: int = 120) -> Dict[str, Any]:
         "sync_mask_nonzero": 0,
         "cycle_budget_timeout": 0,
         "edge_capture_seeds": 0,
+        "mark_cap_collision": 0,
     }
 
     with tempfile.TemporaryDirectory(prefix="isa_diff_") as tmp:
@@ -803,7 +821,7 @@ def run_differential_suite(num_seeds: int = 120) -> Dict[str, Any]:
         stim_lines: List[str] = []
         total_cycles = 0
         for seed in range(num_seeds):
-            words, run_param, run_param2, sync_mask, cycle_budget, cap_mask, cap_mode, full_sched = generate_test_case(seed)
+            words, run_param, run_param2, sync_mask, cycle_budget, cap_mask, cap_mode, init_uio_in, full_sched = generate_test_case(seed)
             if sync_mask != 0:
                 coverage["sync_mask_nonzero"] += 1
             if cap_mode != 0 and cap_mask != 0:
@@ -817,6 +835,7 @@ def run_differential_suite(num_seeds: int = 120) -> Dict[str, Any]:
                 cycle_budget=cycle_budget,
                 cap_mask=cap_mask,
                 cap_mode=cap_mode,
+                init_uio_in=init_uio_in,
             )
             ref_states = [ref.observable()]
             used_sched: List[Tuple[int, int]] = []
@@ -922,6 +941,13 @@ def run_differential_suite(num_seeds: int = 120) -> Dict[str, Any]:
                     if ref.wait_cnt == 0 and ((ref.imem[ref.pc] >> 12) & 0xF) == 0x9:
                         coverage["cmd_halt_on_mark"] += 1
 
+                if ref.wait_cnt == 0 and not do_h and not will_budget and ((ref.imem[ref.pc] >> 12) & 0xF) == 0x9 and cap_mode != 0 and cap_mask != 0:
+                    eff_pre = (ref.sync_d2 & sync_mask) | (pin_v & (~sync_mask & 0xFF))
+                    diff_pre = (eff_pre ^ ref.cap_prev) & cap_mask
+                    rise_pre = (diff_pre & eff_pre) if (cap_mode & 1) else 0
+                    fall_pre = (diff_pre & (~eff_pre & 0xFF)) if (cap_mode & 2) else 0
+                    if (rise_pre | fall_pre) != 0:
+                        coverage["mark_cap_collision"] += 1
                 ref.step(pin_v, cmd_halt=bool(do_h))
                 if ref.stop_reason == 4:
                     coverage["cycle_budget_timeout"] += 1
@@ -939,7 +965,7 @@ def run_differential_suite(num_seeds: int = 120) -> Dict[str, Any]:
             total_cycles += len(used_sched)
 
             stim_lines.append(
-                f"{seed} {len(words)} {run_param} {run_param2} {sync_mask:02x} {cycle_budget} {cap_mask:02x} {cap_mode} {len(used_sched)}"
+                f"{seed} {len(words)} {run_param} {run_param2} {sync_mask:02x} {cycle_budget} {cap_mask:02x} {cap_mode} {init_uio_in:02x} {len(used_sched)}"
             )
             stim_lines.extend(f"{w:04x}" for w in words)
             stim_lines.extend(f"{pv:02x} {dh}" for pv, dh in used_sched)
@@ -1030,7 +1056,7 @@ def format_markdown(rep: Dict[str, Any]) -> str:
         f"| Illegal opcode (`0xF` + reserved `0xE`) `ENG_FAULT` + Hi-Z (`uio_oe=0`) | {cov['illegal_fault_hiz']} (reserved `0xE`: {cov['tx_reserved_fault']}) |",
         f"| `cmd_halt` mid-run abort (on `OP_MARK`) | {cov['cmd_halt_abort']} ({cov['cmd_halt_on_mark']}) |",
         f"| `WAIT_PARAM2` (`cmd_param2`) / 2-FF sync seeds | {cov['wait_param2']} / {cov['sync_mask_nonzero']} |",
-        f"| Cycle-budget timeouts / edge-capture seeds | {cov['cycle_budget_timeout']} / {cov['edge_capture_seeds']} |",
+        f"| Cycle-budget timeouts / edge-capture seeds (`OP_MARK` collisions) | {cov['cycle_budget_timeout']} / {cov['edge_capture_seeds']} ({cov['mark_cap_collision']}) |",
     ]
     return "\n".join(lines) + "\n"
 
@@ -1073,6 +1099,7 @@ def main() -> int:
     assert cov["sync_mask_nonzero"] > 0
     assert cov["cycle_budget_timeout"] > 0
     assert cov["edge_capture_seeds"] > 0
+    assert cov["mark_cap_collision"] > 0
     return 0
 
 

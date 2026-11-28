@@ -893,6 +893,34 @@ module tb_v1_sequencer;
       pop_event(tag, ts); check(tag == 8'h01 && ts == 16'd1, "Edge cap #1: 0x01 @ ts=1");
       pop_event(tag, ts); check(tag == 8'h03 && ts == 16'd2, "Edge cap #2: 0x03 @ ts=2");
       pop_event(tag, ts); check(tag == 8'h02 && ts == 16'd3, "Edge cap #3: 0x02 @ ts=3");
+
+      // (5) Same-cycle OP_MARK + passive edge preserves last_mark_tag and defers pin edge to next cycle
+      clear_imem;
+      load_word(6'd0, insn(OP_WAIT, 12'd0));     // cyc 0 (WAIT 0 -> 1 cyc)
+      load_word(6'd1, insn(OP_MARK, 12'h055));   // cyc 1 (OP_MARK 0x55)
+      load_word(6'd2, insn(OP_WAIT, 12'd1));     // cyc 2..3
+      load_word(6'd3, insn(OP_HALT, 12'h000));   // cyc 4
+      prog_valid = 1;
+      cfg_cap_mask = 8'b0000_0011;
+      cfg_cap_mode = 2'b11;
+      target_drive_en = 8'hFF;
+      target_drive_val = 8'h00;
+      @(negedge clk); cmd_start = 1;
+      @(posedge clk); #1; cmd_start = 0; // cap_prev <= 0x00, pc <= 0
+      @(posedge clk); #1; // cyc 0: WAIT 0 finishes, pc <= 1 (OP_MARK)
+      @(negedge clk); target_drive_val = 8'h01; // edge collides on cyc 1 with OP_MARK 0x55
+      @(posedge clk); #1; // cyc 1: OP_MARK 0x55 wins FIFO (0x55 @ ts=1), cap_prev held @ 0x00
+      @(posedge clk); #1; // cyc 2: deferred edge captured (0x01 @ ts=2), last_mark_tag stays 0x55
+      for (k = 0; k < 10 && eng_state == 2'd1; k = k + 1) begin
+        @(posedge clk); #1;
+      end
+      target_drive_en = 8'h00;
+      cfg_cap_mask = 8'h00;
+      cfg_cap_mode = 2'b00;
+      check(eng_state == 2'd2 && event_count == 4'd2, "Collision kept OP_MARK + deferred edge");
+      check(last_mark_tag == 8'h55, "Passive edge capture did not clobber last_mark_tag");
+      pop_event(tag, ts); check(tag == 8'h55 && ts == 16'd1, "Collision ev0 is OP_MARK 0x55 @ ts=1");
+      pop_event(tag, ts); check(tag == 8'h01 && ts == 16'd2, "Collision ev1 is deferred edge 0x01 @ ts=2");
     end
   endtask
 

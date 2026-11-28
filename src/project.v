@@ -221,7 +221,7 @@ module tt_um_harjag_21_timing_explorer #(
   );
 
   // UART RX: 8N1, LSB first, 2-FF synchronized. Bad stop bit discarded.
-  always @(posedge clk) begin
+  always @(posedge clk or negedge rst_active_n) begin
     if (!rst_active_n) begin
       rx_d1         <= 1'b1;
       rx_d2         <= 1'b1;
@@ -285,7 +285,7 @@ module tt_um_harjag_21_timing_explorer #(
   end
 
   // UART TX: 8N1, LSB first.
-  always @(posedge clk) begin
+  always @(posedge clk or negedge rst_active_n) begin
     if (!rst_active_n) begin
       tx_state <= TX_IDLE;
       tx_count <= 16'd0;
@@ -341,7 +341,7 @@ module tt_um_harjag_21_timing_explorer #(
   // Loader & Command FSM:
   // Request:  A5, op, id, arg0, arg1, arg2, arg3, crc8
   // Response: 5A, id, status, d0, d1, d2, d3, crc8
-  always @(posedge clk) begin
+  always @(posedge clk or negedge rst_active_n) begin
     if (!rst_active_n) begin
       cmd_state   <= CMD_SYNC;
       body_idx    <= 3'd0;
@@ -464,7 +464,7 @@ module tt_um_harjag_21_timing_explorer #(
                   first_fail_valid       <= 1'b1;
                   first_fail_idx         <= scan_idx;
                   first_fail_param       <= scan_cur_param;
-                  first_fail_x_idx       <= scan2_x_idx[3:0];
+                  first_fail_x_idx       <= scan2_mode ? scan2_x_idx[3:0] : 4'd0;
                   first_fail_param2      <= scan2_mode ? scan2_cur_x : 12'd0;
                   first_fail_state       <= eng_state;
                   first_fail_stop_reason <= stop_reason;
@@ -658,7 +658,11 @@ module tt_um_harjag_21_timing_explorer #(
                 scan2_mode  <= 1'b0;
                 scan_state  <= SCAN_IDLE;
               end
-              resp_d0    <= {1'b0, stop_reason, prog_valid, event_overflow, eng_state};
+              resp_d0    <= {1'b0,
+                             ((eng_state == ENG_RUN) || scan_active) ? 3'd3 : stop_reason,
+                             prog_valid,
+                             event_overflow,
+                             ENG_HALTED};
               resp_d1    <= {2'd0, pc};
             end
 
@@ -734,6 +738,7 @@ module tt_um_harjag_21_timing_explorer #(
                 scan_state        <= SCAN_LAUNCH;
                 scan_active       <= 1'b1;
                 scan2_mode        <= 1'b0;
+                scan2_x_idx       <= 5'd0;
                 scan_done         <= 1'b0;
                 scan_idx          <= 6'd0;
                 scan_pass_cnt     <= 6'd0;

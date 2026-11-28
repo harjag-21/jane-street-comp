@@ -1378,7 +1378,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "spi-responder": build_spi_target_responder_program(0x5A, max_wait=0),
             "jtag": build_jtag_idcode_program(),
         }
-        od = [int(x) for x in args.od_pins.split(",") if x.strip()]
+        if args.od_pins.strip():
+            od = [int(x) for x in args.od_pins.split(",") if x.strip()]
+        elif args.example in ("i2c", "i2c-multibyte"):
+            od = [0, 1]
+        else:
+            od = []
         rep = verify_program_safety(
             ex_map[args.example],
             run_param=args.param,

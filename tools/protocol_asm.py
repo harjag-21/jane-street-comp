@@ -1321,28 +1321,35 @@ def verify_program_safety(
                 warnings.append(f"PC {pc}: push-pull LD_TX configured alongside open_drain_pins={list(open_drain_pins)}")
         if op == 0xE and ((imm >> 11) & 1) == 1:
             do_sh = (imm >> 10) & 1
+            clk_val = (imm >> 9) & 1
             tx_p = imm & 7
             rx_p = (imm >> 3) & 7
             clk_p = (imm >> 6) & 7
-            if clk_p == tx_p:
-                pin_conflicts.append({"pc": pc, "reason": "SHIFT_TX clk_pin == tx_pin"})
+            if clk_p == tx_p and clk_val != 0:
+                pin_conflicts.append({"pc": pc, "reason": "SHIFT_TX clk_pin == tx_pin with clk_val != 0"})
             if do_sh and clk_p == rx_p and rx_p != tx_p:
                 pin_conflicts.append({"pc": pc, "reason": "SHIFT_TX clk_pin == rx_pin"})
             if (od_mask >> tx_p) & 1:
                 driven_pins_seen |= 1 << tx_p
 
-    # Forward abstract walk of (uio_out, uio_oe) over straight/branching paths up to 512 states to catch static OD drives
+    # Forward abstract walk of (uio_out, uio_oe) over straight/branching paths using 3-state loop abstraction
+    from collections import deque
+
     visited_io = set()
-    q_io: List[Tuple[int, int, int, int, int, int]] = [(0, 0, 0, 0, 0, 0)]  # pc, lc0, lc1, out, oe, tx_od
+    q_io: deque[Tuple[int, int, int, int, int, int]] = deque([(0, 0, 0, 0, 0, 0)])  # pc, lc0, lc1, out, oe, tx_od
     padded = _pad_program(raw_words)
-    steps_budget = 1024
+    steps_budget = 20000
+    fallthrough_pcs: List[int] = []
     while q_io and steps_budget > 0:
-        steps_budget -= 1
-        pc, lc0, lc1, out_v, oe_v, tx_od_v = q_io.pop(0)
-        key = (pc, lc0, lc1, out_v, oe_v, tx_od_v)
+        key = q_io.popleft()
         if key in visited_io:
             continue
+        steps_budget -= 1
         visited_io.add(key)
+        pc, lc0, lc1, out_v, oe_v, tx_od_v = key
+        if pc >= nwords:
+            fallthrough_pcs.append(pc)
+            continue
         driven_pins_seen |= oe_v
         if od_mask and ((out_v & oe_v & od_mask) != 0):
             open_drain_violations.append({"pc": pc, "out": f"0x{out_v:02x}", "oe": f"0x{oe_v:02x}"})
@@ -1363,17 +1370,19 @@ def verify_program_safety(
         elif op == 0x7:
             sel = (imm >> 8) & 1
             cur = lc1 if sel else lc0
-            if cur > 1:
-                nc = cur - 1
-                nl0, nl1 = (lc0, nc) if sel else (nc, lc1)
-                q_io.append((imm & (PROG_DEPTH - 1), nl0, nl1, out_v, oe_v, tx_od_v))
+            tgt = imm & (PROG_DEPTH - 1)
+            if cur == 2:
+                for nc in (2, 1):
+                    nl0, nl1 = (lc0, nc) if sel else (nc, lc1)
+                    q_io.append((tgt, nl0, nl1, out_v, oe_v, tx_od_v))
             else:
                 nl0, nl1 = (lc0, 0) if sel else (0, lc1)
                 q_io.append((npc, nl0, nl1, out_v, oe_v, tx_od_v))
         elif op == 0x8:
             sel = (imm >> 8) & 1
             val = imm & 0xFF
-            nl0, nl1 = (lc0, val) if sel else (val, lc1)
+            abs_val = 0 if val == 0 else (1 if val == 1 else 2)
+            nl0, nl1 = (lc0, abs_val) if sel else (abs_val, lc1)
             q_io.append((npc, nl0, nl1, out_v, oe_v, tx_od_v))
         elif op == 0xA:
             continue
@@ -1402,6 +1411,17 @@ def verify_program_safety(
             continue
         else:
             q_io.append((npc, lc0, lc1, out_v, oe_v, tx_od_v))
+
+    while q_io and q_io[0] in visited_io:
+        q_io.popleft()
+    if q_io:
+        errors.append("I/O safety state walk truncated before completion")
+    if fallthrough_pcs:
+        errors.append(
+            f"Execution falls through past program length ({nwords}) into unwritten memory at PC(s) {sorted(set(fallthrough_pcs))}"
+        )
+    if bounds["truncated"]:
+        errors.append("Timing/state exploration truncated at max_states; program safety cannot be proven")
 
     if illegal_opcodes:
         errors.append(f"Illegal/reserved opcodes present: {illegal_opcodes}")
