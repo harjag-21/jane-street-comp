@@ -1,16 +1,16 @@
-# Programmable Protocol Engine — v1 Architecture
+# Programmable Protocol Engine — v1/v2 Architecture
 
-**Status:** implemented in RTL (`src/protocol_sequencer.v`, `src/project.v`), assembled with `tools/protocol_asm.py`, and verified in Icarus Verilog + Cocotb RTL simulation (`test/tb_v1_sequencer.v`, `test/test.py`). Standalone sequencer synthesis/PnR/STA on `ihp-sg13cmos5l` passed; full top-level CMOS5L hardening and gate-level verification are tracked in `docs/COMPETITION_PLAN_AND_EVIDENCE.md`.
+**Status:** implemented in RTL (`src/protocol_sequencer.v`, `src/project.v`), assembled with `tools/protocol_asm.py`, verified in Icarus Verilog + Cocotb RTL and post-PnR gate-level simulation (`test/tb_v1_sequencer.v`, `test/tb_jtag_tap.v`, `test/test.py`), and signed off through full `80/80` IHP SG13CMOS5L hardening (`docs/evidence/rtl-v2-hardened-metrics.json`, `docs/COMPETITION_PLAN_AND_EVIDENCE.md`).
 
 ## Purpose
 
-The fixed UART-to-SPI path (`master` / `67f63ab`) established a clean Tiny Tapeout CMOS5L physical hardening baseline. The competition design replaces that fixed controller with a runtime-reprogrammable protocol engine for the **Timing Boundary Explorer**: the host loads any protocol program over UART, sweeps a 12-bit runtime timing parameter across trials, and records sampled bytes plus cycle-accurate `MARK` timestamps.
+The fixed UART-to-SPI path (`master` / `67f63ab`) established a clean Tiny Tapeout CMOS5L physical hardening baseline. The competition design replaces that fixed controller with a runtime-reprogrammable protocol engine and autonomous 1D/2D timing-boundary scanner for the **Timing Boundary Explorer**: the host loads a protocol program once over UART, sweeps one or two 12-bit runtime timing parameters (`run_param`, `run_param2`) across trials (either host-driven or via the on-chip autonomous scan FSM), and records sampled bytes plus cycle-accurate `MARK` and passive pin-edge timestamps.
 
-## Implemented v1 architecture
+## Implemented architecture
 
-One deterministic, single-issue microsequencer (`protocol_sequencer` in `src/protocol_sequencer.v`) owns eight bidirectional protocol pins (`uio[7:0]`) and executes one instruction per core clock cycle except during `WAIT` / `WAIT_PARAM` / `WAIT_EDGE` holds. It intentionally omits instruction caches, pipelines, privilege levels, concurrent engines, and autonomous on-chip search loops in v1.
+One deterministic, single-issue microsequencer (`protocol_sequencer` in `src/protocol_sequencer.v`) owns eight bidirectional protocol pins (`uio[7:0]`) and executes one instruction per core clock cycle except during `WAIT` / `WAIT_PARAM` / `WAIT_PARAM2` / `WAIT_EDGE` holds, paired with a top-level UART command/loader and autonomous 1D/2D scan controller in `src/project.v`. It intentionally omits instruction caches, speculative pipelines, privilege levels, and concurrent engines.
 
-| Block | v1 implementation | Reason |
+| Block | Implementation | Reason |
 |---|---|---|
 | Program store | `64 × 16`-bit flop array loaded over UART | Supports UART, SPI mode-0 sweep, and I2C open-drain programs within `8×4` tile area without custom SRAM macro integration risk. |
 | Protocol pins | `uio[7:0]`; separate 8-bit `uio_out_o` and `uio_oe_o` registers | Supports push-pull and open-drain (`OE`-driven low / high-Z release) protocols with the same ISA. |

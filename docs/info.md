@@ -20,6 +20,10 @@ You can also include images in this folder and reference them in the markdown. E
 
 By loading a protocol program (such as SPI mode-0) once and sweeping the 12-bit `START` parameter (`run_param`), a host computer can locate reproducible cycle-level response boundaries and drain `MARK` event timestamps over UART.
 
+![2D SPI Timing Surface Exploration](evidence/rtl-v11-hybrid-cartographer.png)
+
+![Noisy Timing Boundary Characterization](evidence/rtl-v11-noisy-boundary-plot.png)
+
 ## How to test
 
 1. **Assemble and run protocol programs against the RTL simulation bridge** (`tools/timing_explorer.py`, `tools/protocol_asm.py`):

@@ -2,7 +2,7 @@
 
 **Purpose:** working control document for the Jane Street Protocol Emulator ASIC competition project. Use it to track requirements, design decisions, evidence, risks, and claims made in the repository or submission.
 
-**Last reviewed:** 2026-11-16 (Asia/Kolkata)  
+**Last reviewed:** 2026-11-29 (Asia/Kolkata)  
 **Competition deadline:** 2027-01-18, per the current official competition page  
 **Working project identity:** a reprogrammable protocol emulator used as a timing-boundary explorer
 
@@ -259,7 +259,7 @@ For each final protocol claim, state protocol role, pin mapping, supported modes
 
 | Role / Branch | Hardened Commit | Exact Hardened Sources & Blob Prefixes | Local Flow Status | Upstream CI Workflow |
 |---|---|---|---|---|
-| **v2 Capabilities (`exp/v2-capabilities` -> `master`)** | Final audited HEAD (prior `b0ee51d`) | `src/project.v` (async reset + 1D fail-idx/HALT fix), `src/protocol_sequencer.v` (async reset + MARK/capture isolation + initial sync), `src/config.json` (`DESIGN_REPAIR_MAX_SLEW_PCT=65`, `DESIGN_REPAIR_MAX_WIRE_LENGTH=300`), `info.yaml` (`090dfb9`) | `80/80` CMOS5L (`1:39:00`, `0` lint warnings, `25.95%` util, `+9.45 ns` slow setup slack, `0` slew/cap/DRC/LVS/antenna violations), `11/11` Cocotb RTL (`18.12 ms`), `11/11` functional GL (`18.12 ms`) | Prior `b0ee51d`: `test` `44716861173` PASS, `docs` `44716861281` PASS, `gds` `44716861144` PASS; `master` CI verified on `origin` |
+| **v2 Capabilities (`exp/v2-capabilities` -> `master`)** | `46d86cf` (prior `b0ee51d`) | `src/project.v` (async reset + 1D fail-idx/HALT fix), `src/protocol_sequencer.v` (async reset + MARK/capture isolation + initial sync), `src/config.json` (`DESIGN_REPAIR_MAX_SLEW_PCT=65`, `DESIGN_REPAIR_MAX_WIRE_LENGTH=300`), `info.yaml` (`090dfb9`) | `80/80` CMOS5L (`1:39:00`, `0` lint warnings, `25.95%` util, `+9.45 ns` slow setup slack, `0` slew/cap/DRC/LVS/antenna violations), `11/11` Cocotb RTL (`18.12 ms`), `11/11` functional GL (`18.12 ms`) | `46d86cf` (`master`): `test` `46157468039` PASS, `docs` `46157468149` PASS, `gds` `46157468046` PASS (`gds`+`viewer`+`gl_test`+`precheck` all `success`); prior `b0ee51d`: `44716861173`/`44716861281`/`44716861144` PASS |
 | **Prior `master` (`exp/tx-od` merged)** | `55bd679` / `573f384` | `src/protocol_sequencer.v` (`LD_TX_OD`), `src/project.v` (`8d7023f`), `src/config.json` (`91aa3a1`), `info.yaml` (`090dfb9`) | `80/80` CMOS5L (`1:23:25`, `0` lint warnings, `19.31%` util, `+10.75 ns` slow setup slack), `10/10` Cocotb RTL (`17.13 ms`), `10/10` functional GL (`923.29 s`) | `55bd679`: `test` `44554540197` PASS, `docs` `44554540107` PASS, `gds` `44554540076` PASS (`gds`+`viewer`+`gl_test`+`precheck` all `success`); `573f384` `test`/`docs` PASS |
 | **Prior Push-Pull Shifter (`v1.3-tx-shifter`)** | `b783133` (`OP_TX` RTL @ `c1b825a` + `docs/evidence/rtl-phase5-tx-shifter-metrics.json`) | `src/protocol_sequencer.v` (`OP_TX`), `src/project.v` (`8d7023f`), `src/config.json` (`91aa3a1`), `info.yaml` (`090dfb9`) | `80/80` CMOS5L (`1:24:22`, `0` lint warnings, `19.51%` util, `+10.76 ns` slow setup slack), `9/9` Cocotb RTL (`14.98 ms`), `9/9` functional GL (`915.00 s`) | `c1b825a`: `44380552029`/`44380552096`/`44380552675` PASS; `b783133`: `test` `44480722079`, `docs` `44480722213`, `gds` `44480722226` ALL `success` |
 | **Frozen Fallback (`exp/phase4-verification`, tag `v1.2-phase4-fallback`)** | `12ed559` (hardened RTL `cb0fddb`) | `src/project.v` (`8d7023f`), `src/protocol_sequencer.v` (`1d562e2`), `src/config.json` (`91aa3a1`), `info.yaml` (`090dfb9`) | `80/80` CMOS5L (`1:31:17`, `0` lint warnings, `19.42%` util, `+11.07 ns` slow setup slack), `8/8` Cocotb RTL (`12.20 ms`), `8/8` functional GL (`650.34 s`) | `test` `44343349705` PASS, `docs` `44343349620` PASS, `gds` `44343349639` (`gds`+`gl_test`+`precheck` PASS, `viewer` fail — Pages off) |
@@ -284,7 +284,7 @@ For each final protocol claim, state protocol role, pin mapping, supported modes
 
 ## 10. Immediate next actions
 
-1. Commit final audited `exp/v2-capabilities`, fast-forward merge into `master`, push to `origin`, and confirm upstream GitHub Actions (`test`, `docs`, `gds` [`gds`+`viewer`+`gl_test`+`precheck`]) pass `success` before **2027-01-18**.
+1. `exp/v2-capabilities` (`46d86cf`) is merged into `master` with all upstream GitHub Actions (`test` `46157468039`, `docs` `46157468149`, `gds` `46157468046` [`gds`+`viewer`+`gl_test`+`precheck`]) passing `success`. Submit the public repository URL (`https://github.com/harjag-21/jane-street-comp`, default branch `master`) via the official competition submission form before **2027-01-18** (optional `--port` hardware/FPGA capture if physical board is attached).
 2. Optional: if an external hardware bench (Artix-7 FPGA + target or USB-UART `--port` carrier) is connected before submission, capture a physical `hardware_uart` trace cleanly separated from simulation evidence.
 
 Update this document whenever a rule is rechecked, an architecture decision is made, a result is produced, or a risk changes. Keep raw logs and generated evidence in the repository; this ledger is an index, not a substitute for them.
