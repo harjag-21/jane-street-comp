@@ -33,6 +33,10 @@ module sim_explorer_tb;
   localparam integer MODE_SPI_MODE2     = 13;
   localparam integer MODE_SPI_MODE3     = 14;
   localparam integer MODE_SPI_EXT_CTRL  = 15;
+  localparam integer MODE_SWD           = 16;
+  localparam integer MODE_PS2           = 17;
+  localparam integer MODE_ONEWIRE       = 18;
+  localparam integer MODE_UART_TX_SRC   = 19;
 
   reg        clk = 1'b0;
   reg        rst_n = 1'b0;
@@ -153,6 +157,12 @@ module sim_explorer_tb;
   reg        i2c_st_armed  = 1'b0;
   integer    i2c_st_cnt    = 0;
 
+  reg        swd_dio_drv   = 1'b1;
+  reg        ps2_clk_drv   = 1'b1;
+  reg        ps2_dat_drv   = 1'b1;
+  reg        ow_dq_low     = 1'b0;
+  reg        urx_src_drv   = 1'b1;
+
   // Open-drain resolved wires for I2C modes (pins 0=SCL, 1=SDA)
   wire scl_ctrl_low = uio_oe[0] && !uio_out[0];
   wire scl_bus = i2c_scl_low ? 1'b0 : (uio_oe[0] ? uio_out[0] : 1'b1);
@@ -195,6 +205,16 @@ module sim_explorer_tb;
       uio_in = {6'h3F, sda_bus, scl_bus};
     end else if (target_mode == MODE_JTAG_TAP) begin
       uio_in = {4'hF, jtag_tdo_drv, 3'b111};
+    end else if (target_mode == MODE_SWD) begin
+      uio_in = {6'h3F, (uio_oe[1] ? uio_out[1] : swd_dio_drv), (uio_oe[0] ? uio_out[0] : 1'b0)};
+    end else if (target_mode == MODE_PS2) begin
+      uio_in = {6'h3F,
+                ((uio_oe[1] && !uio_out[1]) ? 1'b0 : ps2_dat_drv),
+                ((uio_oe[0] && !uio_out[0]) ? 1'b0 : ps2_clk_drv)};
+    end else if (target_mode == MODE_ONEWIRE) begin
+      uio_in = {7'h7F, ((ow_dq_low || (uio_oe[0] && !uio_out[0])) ? 1'b0 : 1'b1)};
+    end else if (target_mode == MODE_UART_TX_SRC) begin
+      uio_in = {7'h7F, urx_src_drv};
     end else begin
       uio_in = 8'hFF;
     end
@@ -777,10 +797,14 @@ module sim_explorer_tb;
     end
   end
 
-  // MODE_I2C & MODE_I2C_STRETCH
+  // MODE_I2C, MODE_I2C_STRETCH, MODE_PS2, MODE_ONEWIRE open-drain safety monitor
   always @(posedge clk) begin
-    if ((target_mode == MODE_I2C) || (target_mode == MODE_I2C_STRETCH)) begin
+    if ((target_mode == MODE_I2C) || (target_mode == MODE_I2C_STRETCH) || (target_mode == MODE_PS2)) begin
       if ((uio_oe[0] && uio_out[0]) || (uio_oe[1] && uio_out[1])) begin
+        i2c_od_fault <= 1'b1;
+      end
+    end else if (target_mode == MODE_ONEWIRE) begin
+      if (uio_oe[0] && uio_out[0]) begin
         i2c_od_fault <= 1'b1;
       end
     end
@@ -843,6 +867,149 @@ module sim_explorer_tb;
             in_frame = 1'b0;
           end
         end
+      end
+    end
+  end
+
+  // MODE_SWD = 16: ARM Serial Wire Debug DPIDR responder (uio[0]=SWCLK, uio[1]=SWDIO)
+  always @(posedge uio_oe[0]) begin : swd_target_blk
+    integer sk;
+    reg [7:0] swd_req;
+    reg [35:0] swd_resp;
+    if ((target_mode == MODE_SWD) && rst_n) begin
+      swd_req = 8'h00;
+      for (sk = 0; sk < 8; sk = sk + 1) begin
+        if (uio_oe[0] && (target_mode == MODE_SWD) && rst_n) begin
+          @(posedge uio_out[0] or negedge uio_oe[0]);
+          if (uio_oe[0] && (target_mode == MODE_SWD)) begin
+            swd_req[sk] = uio_out[1];
+          end
+        end
+      end
+      if (uio_oe[0] && (target_mode == MODE_SWD) && rst_n) begin
+        @(negedge uio_out[0] or negedge uio_oe[0]);
+      end
+      if (uio_oe[0] && (target_mode == MODE_SWD) && rst_n) begin
+        @(posedge uio_out[0] or negedge uio_oe[0]);
+      end
+      if (uio_oe[0] && (target_mode == MODE_SWD) && rst_n) begin
+        @(negedge uio_out[0] or negedge uio_oe[0]);
+      end
+      if (uio_oe[0] && (target_mode == MODE_SWD) && rst_n) begin
+        if ((swd_req == 8'hA5) && i2c_do_ack) begin
+          swd_resp = {1'b1, 32'h2BA01477, 3'b001};
+        end else begin
+          swd_resp = {33'd0, 3'b100};
+        end
+        swd_dio_drv <= #(cur_tx_delay_ns) swd_resp[0];
+        for (sk = 1; sk <= 35; sk = sk + 1) begin
+          if (uio_oe[0] && (target_mode == MODE_SWD) && rst_n) begin
+            @(negedge uio_out[0] or negedge uio_oe[0]);
+            if (uio_oe[0] && (target_mode == MODE_SWD)) begin
+              swd_dio_drv <= #(cur_tx_delay_ns) swd_resp[sk];
+            end
+          end
+        end
+        i2c_rx_byte = swd_req;
+        i2c_seen    = 1'b1;
+      end
+      swd_dio_drv <= 1'b1;
+    end
+  end
+
+  // MODE_PS2 = 17: target-clocked open-drain PS/2 sender triggered on PS2_CLK release (negedge uio_oe[0])
+  always @(negedge uio_oe[0]) begin : ps2_target_blk
+    integer pk;
+    integer hclks;
+    if ((target_mode == MODE_PS2) && rst_n) begin
+      hclks = (ext_half_clks >= 4) ? ext_half_clks : 8;
+      repeat (4) @(posedge clk);
+      if ((target_mode == MODE_PS2) && rst_n) begin
+        ps2_dat_drv <= 1'b0;
+        ps2_clk_drv = 1'b0;
+        repeat (hclks) @(posedge clk);
+        ps2_clk_drv = 1'b1;
+        repeat (hclks) @(posedge clk);
+        for (pk = 0; pk < 8; pk = pk + 1) begin
+          ps2_dat_drv <= #(spi_delay_ns) spi_resp_byte[7 - pk];
+          ps2_clk_drv = 1'b0;
+          repeat (hclks) @(posedge clk);
+          ps2_clk_drv = 1'b1;
+          repeat (hclks) @(posedge clk);
+        end
+        ps2_dat_drv <= 1'b1;
+        ps2_clk_drv = 1'b1;
+        i2c_rx_byte = spi_resp_byte;
+        i2c_seen    = 1'b1;
+      end
+    end
+  end
+
+  // MODE_ONEWIRE = 18: 1-Wire open-drain reset presence + 8-bit read slot slave on uio[0]
+  always @(posedge uio_oe[0]) begin : onewire_target_blk
+    integer ow_low_cnt;
+    integer ok;
+    reg     ow_aborted;
+    if ((target_mode == MODE_ONEWIRE) && rst_n) begin
+      ow_low_cnt = 0;
+      while (uio_oe[0] && (target_mode == MODE_ONEWIRE) && rst_n) begin
+        @(posedge clk);
+        ow_low_cnt = ow_low_cnt + 1;
+      end
+      if ((ow_low_cnt >= 8) && (target_mode == MODE_ONEWIRE) && rst_n) begin
+        if (i2c_do_ack) begin
+          repeat (2) @(posedge clk);
+          ow_dq_low = 1'b1;
+          repeat (10) @(posedge clk);
+          ow_dq_low = 1'b0;
+          ow_aborted = 1'b0;
+          for (ok = 0; ok < 8; ok = ok + 1) begin
+            if (!ow_aborted && (target_mode == MODE_ONEWIRE) && rst_n) begin
+              while (!uio_oe[0] && (uo_out[4:3] == 2'd1) && (target_mode == MODE_ONEWIRE) && rst_n) begin
+                @(posedge clk);
+              end
+              if (!uio_oe[0]) begin
+                ow_aborted = 1'b1;
+              end else begin
+                @(negedge uio_oe[0] or negedge rst_n);
+                if (rst_n && (target_mode == MODE_ONEWIRE)) begin
+                  ow_dq_low <= #(spi_delay_ns) ~spi_resp_byte[7 - ok];
+                  repeat (9) @(posedge clk);
+                  ow_dq_low <= 1'b0;
+                end else begin
+                  ow_aborted = 1'b1;
+                end
+              end
+            end
+          end
+          if (!ow_aborted) begin
+            i2c_rx_byte = spi_resp_byte;
+            i2c_seen    = 1'b1;
+          end
+        end
+      end
+    end
+  end
+
+  // MODE_UART_TX_SRC = 19: configurable baud 8N1 UART transmitter into uio[0], triggered on active uio[1] high
+  wire urx_trig = (target_mode == MODE_UART_TX_SRC) && uio_oe[1] && uio_out[1];
+  always @(posedge urx_trig) begin : uart_src_target_blk
+    integer uk;
+    integer bclks;
+    if ((target_mode == MODE_UART_TX_SRC) && rst_n) begin
+      bclks = (spi_delay_ns > 0) ? spi_delay_ns : 8;
+      repeat (4) @(posedge clk);
+      if ((target_mode == MODE_UART_TX_SRC) && rst_n) begin
+        urx_src_drv = 1'b0;
+        repeat (bclks) @(posedge clk);
+        for (uk = 0; uk < 8; uk = uk + 1) begin
+          urx_src_drv = spi_resp_byte[uk];
+          repeat (bclks) @(posedge clk);
+        end
+        urx_src_drv = 1'b1;
+        repeat (bclks) @(posedge clk);
+        i2c_rx_byte = spi_resp_byte;
+        i2c_seen    = 1'b1;
       end
     end
   end
@@ -963,6 +1130,11 @@ module sim_explorer_tb;
           ext_spi_sclk   = 1'b0;
           ext_spi_mosi   = 1'b0;
           ext_miso_rx    = 8'h00;
+          swd_dio_drv    = 1'b1;
+          ps2_clk_drv    = 1'b1;
+          ps2_dat_drv    = 1'b1;
+          ow_dq_low      = 1'b0;
+          urx_src_drv    = 1'b1;
           repeat (6) @(posedge clk);
           rst_n = 1'b1;
           repeat (4) @(posedge clk);
@@ -1004,6 +1176,11 @@ module sim_explorer_tb;
           ext_spi_sclk   = 1'b0;
           ext_spi_mosi   = 1'b0;
           ext_miso_rx    = 8'h00;
+          swd_dio_drv    = 1'b1;
+          ps2_clk_drv    = 1'b1;
+          ps2_dat_drv    = 1'b1;
+          ow_dq_low      = 1'b0;
+          urx_src_drv    = 1'b1;
           uart_mon_seen  = 1'b0;
           uart_mon_byte  = 8'h00;
           i2c_seen       = 1'b0;

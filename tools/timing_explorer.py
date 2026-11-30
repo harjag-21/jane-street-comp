@@ -46,16 +46,22 @@ from tools.protocol_asm import (  # noqa: E402
     build_i2c_write_byte_program,
     build_i2c_write_multibyte_program,
     build_jtag_idcode_program,
+    build_onewire_program,
+    build_ps2_rx_program,
     build_spi_2d_program,
     build_spi_mode0_program,
     build_spi_multibyte_program,
     build_spi_program,
     build_spi_target_responder_program,
+    build_swd_dpidr_program,
+    build_uart_rx_program,
     build_uart_tx_multibyte_program,
     build_uart_tx_program,
     check_timing_contract,
     crc8_07,
     decode_jtag_idcode_events,
+    decode_swd_dpidr_events,
+    format_disassembly_markdown,
     make_uart_request,
     predict_straight_line_cycles,
     program_checksums,
@@ -1270,6 +1276,109 @@ def read_jsonl(path: Path) -> List[Dict[str, Any]]:
         return [json.loads(line) for line in fh if line.strip()]
 
 
+def _get_example_program_and_pins(
+    example: str,
+) -> Tuple[List[int], List[int], Tuple[Tuple[int, str], ...]]:
+    """Return `(words, open_drain_pins, pin_labels)` for built-in protocol examples."""
+    if example == "uart":
+        return build_uart_tx_program(0xA3, bit_cycles=8, pin=0), [], ((0, "UART_TX"),)
+    if example == "uart-multibyte":
+        return build_uart_tx_multibyte_program([0xA3, 0x5C], bit_cycles=8, pin=0)[0], [], ((0, "UART_TX"),)
+    if example == "spi":
+        return build_spi_mode0_program(0x55), [], ((0, "CS_N"), (1, "SCLK"), (2, "MOSI"), (3, "MISO"))
+    if example == "spi-multibyte":
+        return build_spi_multibyte_program([0xA5, 0x3C], lsb_first=False)[0], [], ((0, "CS_N"), (1, "SCLK"), (2, "MOSI"), (3, "MISO"))
+    if example in ("spi-mode1", "spi-mode2", "spi-mode3"):
+        mode = int(example[-1])
+        return build_spi_program(0x55, mode=mode), [], ((0, "CS_N"), (1, "SCLK"), (2, "MOSI"), (3, "MISO"))
+    if example == "spi2d":
+        return build_spi_2d_program(0x06, 0x05, sclk_low_cycles=None), [], ((0, "CS_N"), (1, "SCLK"), (2, "MOSI"), (3, "MISO"))
+    if example == "spi-responder":
+        return build_spi_target_responder_program(0x5A, max_wait=0), [], ((0, "CS_N"), (1, "SCLK"), (2, "MOSI"), (3, "MISO"))
+    if example == "i2c":
+        return build_i2c_write_byte_program(0xA0, half_cycles=64), [0, 1], ((0, "SCL"), (1, "SDA"))
+    if example == "i2c-multibyte":
+        return build_i2c_write_multibyte_program([0xA0, 0x55], half_cycles=None)[0], [0, 1], ((0, "SCL"), (1, "SDA"))
+    if example == "i2c-100k":
+        return build_i2c_write_byte_program(0xA0, half_cycles=250), [0, 1], ((0, "SCL"), (1, "SDA"))
+    if example == "i2c-400k-nominal":
+        return build_i2c_write_byte_program(0xA0, half_cycles=62), [0, 1], ((0, "SCL"), (1, "SDA"))
+    if example == "i2c-fast-compliant":
+        return build_i2c_write_byte_program(0xA0, half_cycles=64), [0, 1], ((0, "SCL"), (1, "SDA"))
+    if example == "jtag":
+        return build_jtag_idcode_program(), [], ((0, "TCK"), (1, "TMS"), (2, "TDI"), (3, "TDO"))
+    if example == "swd":
+        return build_swd_dpidr_program(half_cycles=None), [], ((0, "SWCLK"), (1, "SWDIO"))
+    if example == "ps2":
+        return build_ps2_rx_program(max_wait=80), [0, 1], ((0, "PS2_CLK"), (1, "PS2_DATA"))
+    if example == "onewire":
+        return build_onewire_program(reset_low_cycles=16), [0], ((0, "OW_DQ"),)
+    if example == "uart-rx":
+        return build_uart_rx_program(max_wait=64), [], ((0, "UART_RX"), (1, "TRIG"))
+    raise ValueError(f"Unknown protocol example: {example!r}")
+
+
+def render_program_waveform_markdown(
+    words: Sequence[int],
+    *,
+    run_param: int = 2,
+    run_param2: int = 0,
+    pin_labels: Sequence[Tuple[int, str]] = ((0, "PIO0"), (1, "PIO1"), (2, "PIO2"), (3, "PIO3")),
+    max_cycles: int = 96,
+    init_uio_in: int = 0xFF,
+    title: str = "Cycle-Accurate Pin Waveform",
+) -> str:
+    """Step SequencerRefModel up to `max_cycles` and render ASCII pin waveforms (`0`/`1`/`Z`) and `@MARK` tags."""
+    from tools.isa_diff_fuzz import SequencerRefModel
+
+    ref = SequencerRefModel()
+    ref.load(words)
+    ref.start(run_param, run_param2=run_param2, init_uio_in=init_uio_in)
+    trace: List[Tuple[int, int]] = []
+    mark_points: List[Tuple[int, int]] = []
+    seen_events = 0
+    for _ in range(max_cycles):
+        if ref.eng_state in (2, 3):
+            break
+        ref.step(init_uio_in)
+        trace.append((ref.uio_out, ref.uio_oe))
+        if len(ref.ev_fifo) > seen_events:
+            tag, ts = ref.ev_fifo[-1]
+            mark_points.append((ts, tag))
+            seen_events = len(ref.ev_fifo)
+    ncyc = len(trace)
+    marker_chars = [" "] * ncyc
+    for ts, _ in mark_points:
+        if 0 <= ts < ncyc:
+            marker_chars[ts] = "*"
+    lines = [
+        f"# {title}",
+        "",
+        f"- **Simulated cycles shown:** `{ncyc}` (`p1={run_param}`, `p2={run_param2}`, `eng_state={ref.eng_state}`, `sample_reg=0x{ref.sample_reg:02x}`)",
+        f"- **Events (`@MARK`):** `{[{'ts': ts, 'tag': f'0x{tag:02x}'} for ts, tag in mark_points]}`",
+        "",
+        "```text",
+        f"{'CYCLE_0..':<10}: " + "".join(str((c // 10) % 10) for c in range(ncyc)),
+        f"{'MOD10':<10}: " + "".join(str(c % 10) for c in range(ncyc)),
+    ]
+    for pin_idx, label in pin_labels:
+        wav = []
+        for out_v, oe_v in trace:
+            if ((oe_v >> pin_idx) & 1) == 0:
+                wav.append("Z")
+            elif ((out_v >> pin_idx) & 1) == 1:
+                wav.append("1")
+            else:
+                wav.append("0")
+        lines.append(f"{label:<10}: " + "".join(wav))
+    lines.append(f"{'@MARK':<10}: " + "".join(marker_chars))
+    lines.append("```")
+    if mark_points:
+        lines.append("")
+        lines.append("Marked events: " + ", ".join(f"`@MARK ts={ts} tag=0x{tag:02x}`" for ts, tag in mark_points))
+    return "\n".join(lines) + "\n"
+
+
 def _make_transport(args: argparse.Namespace) -> ProtocolTransport:
     if args.sim:
         return IcarusSimTransport()
@@ -1305,31 +1414,35 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_replay.add_argument("--trials", type=int, default=5)
     p_replay.add_argument("--all", dest="all_cases", action="store_true")
 
+    example_choices = [
+        "uart",
+        "uart-multibyte",
+        "spi",
+        "spi-multibyte",
+        "spi-mode1",
+        "spi-mode2",
+        "spi-mode3",
+        "spi-responder",
+        "i2c",
+        "i2c-multibyte",
+        "i2c-100k",
+        "i2c-400k-nominal",
+        "i2c-fast-compliant",
+        "jtag",
+        "swd",
+        "ps2",
+        "onewire",
+        "uart-rx",
+    ]
+    all_example_choices = example_choices + ["spi2d"]
+
     p_ex = sub.add_parser("run-example", help="Run built-in protocol example over UART")
     p_ex.add_argument("--sim", action="store_true")
     p_ex.add_argument("--port")
     p_ex.add_argument("--baud", type=int, default=115200)
-    p_ex.add_argument(
-        "--example",
-        choices=[
-            "uart",
-            "uart-multibyte",
-            "spi",
-            "spi-multibyte",
-            "spi-mode1",
-            "spi-mode2",
-            "spi-mode3",
-            "spi-responder",
-            "i2c",
-            "i2c-multibyte",
-            "i2c-100k",
-            "i2c-400k-nominal",
-            "i2c-fast-compliant",
-            "jtag",
-        ],
-        required=True,
-    )
+    p_ex.add_argument("--example", choices=example_choices, required=True)
     p_ex.add_argument("--param", type=int, default=2)
+    p_ex.add_argument("--param2", type=int, default=0)
     p_ex.add_argument("--delay-ns", type=int, default=23)
     p_ex.add_argument("--i2c-ack", type=int, choices=[0, 1], default=1)
 
@@ -1359,33 +1472,31 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_scan2d.add_argument("--expect", type=lambda x: int(x, 0), default=0xAA)
 
     p_ver = sub.add_parser("verify", help="Run pre-load static safety verifier on a protocol program")
-    p_ver.add_argument("--example", choices=["uart", "uart-multibyte", "spi", "spi-multibyte", "spi2d", "i2c", "i2c-multibyte", "spi-responder", "jtag"], required=True)
+    p_ver.add_argument("--example", choices=all_example_choices, required=True)
     p_ver.add_argument("--param", type=int, default=0)
     p_ver.add_argument("--param2", type=int, default=0)
     p_ver.add_argument("--budget", type=int, default=0)
     p_ver.add_argument("--od-pins", default="", help="Comma-separated open-drain pin numbers (e.g. 0,1)")
 
+    p_dis = sub.add_parser("disassemble", help="Disassemble a protocol example with cycle bounds & safety table")
+    p_dis.add_argument("--example", choices=all_example_choices, required=True)
+    p_dis.add_argument("--param", type=int, default=2)
+    p_dis.add_argument("--param2", type=int, default=0)
+    p_dis.add_argument("--md-out", type=Path)
+
+    p_wav = sub.add_parser("waveform", help="Render cycle-accurate pin waveforms (0/1/Z/@MARK) for an example")
+    p_wav.add_argument("--example", choices=all_example_choices, required=True)
+    p_wav.add_argument("--param", type=int, default=2)
+    p_wav.add_argument("--param2", type=int, default=0)
+    p_wav.add_argument("--max-cycles", type=int, default=96)
+    p_wav.add_argument("--md-out", type=Path)
+
     args = parser.parse_args(argv)
     if args.cmd == "verify":
-        ex_map = {
-            "uart": build_uart_tx_program(0xA3, bit_cycles=8),
-            "uart-multibyte": build_uart_tx_multibyte_program([0xA3, 0x5C], bit_cycles=8)[0],
-            "spi": build_spi_mode0_program(0x55),
-            "spi-multibyte": build_spi_multibyte_program([0xA5, 0x3C], lsb_first=False)[0],
-            "spi2d": build_spi_2d_program(0x06, 0x05, sclk_low_cycles=None),
-            "i2c": build_i2c_write_byte_program(0xA0, half_cycles=64),
-            "i2c-multibyte": build_i2c_write_multibyte_program([0xA0, 0x55], half_cycles=None)[0],
-            "spi-responder": build_spi_target_responder_program(0x5A, max_wait=0),
-            "jtag": build_jtag_idcode_program(),
-        }
-        if args.od_pins.strip():
-            od = [int(x) for x in args.od_pins.split(",") if x.strip()]
-        elif args.example in ("i2c", "i2c-multibyte"):
-            od = [0, 1]
-        else:
-            od = []
+        words, default_od, _ = _get_example_program_and_pins(args.example)
+        od = [int(x) for x in args.od_pins.split(",") if x.strip()] if args.od_pins.strip() else default_od
         rep = verify_program_safety(
-            ex_map[args.example],
+            words,
             run_param=args.param,
             run_param2=args.param2,
             cycle_budget=args.budget,
@@ -1393,6 +1504,35 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         print(json.dumps(rep, indent=2))
         return 0 if rep["safe"] else 2
+    if args.cmd == "disassemble":
+        words, default_od, _ = _get_example_program_and_pins(args.example)
+        md = format_disassembly_markdown(
+            words,
+            run_param=args.param,
+            run_param2=args.param2,
+            open_drain_pins=default_od,
+            title=f"Sequencer Disassembly — {args.example}",
+        )
+        if args.md_out:
+            args.md_out.parent.mkdir(parents=True, exist_ok=True)
+            args.md_out.write_text(md, encoding="utf-8")
+        print(md)
+        return 0
+    if args.cmd == "waveform":
+        words, _, pin_labels = _get_example_program_and_pins(args.example)
+        md = render_program_waveform_markdown(
+            words,
+            run_param=args.param,
+            run_param2=args.param2,
+            pin_labels=pin_labels,
+            max_cycles=args.max_cycles,
+            title=f"Cycle-Accurate Pin Waveform — {args.example}",
+        )
+        if args.md_out:
+            args.md_out.parent.mkdir(parents=True, exist_ok=True)
+            args.md_out.write_text(md, encoding="utf-8")
+        print(md)
+        return 0
     if args.cmd == "replay":
         records = read_jsonl(args.trace)
         replayed = replay_records(records)
@@ -1521,14 +1661,35 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 if args.sim:
                     transport.configure_target(2, i2c_ack=args.i2c_ack)
                 words = build_i2c_write_byte_program(0xA0, half_cycles=64)
+            elif args.example == "swd":
+                if args.sim:
+                    transport.configure_target(16, delay_ns=args.delay_ns, spi_resp=0xA5, i2c_ack=args.i2c_ack)
+                words = build_swd_dpidr_program(half_cycles=None)
+            elif args.example == "ps2":
+                if args.sim:
+                    transport.configure_target(17, delay_ns=args.delay_ns, spi_resp=0x1C, i2c_ack=8)
+                words = build_ps2_rx_program(max_wait=80)
+            elif args.example == "onewire":
+                if args.sim:
+                    transport.configure_target(18, delay_ns=args.delay_ns, spi_resp=0xA5, i2c_ack=args.i2c_ack)
+                words = build_onewire_program(reset_low_cycles=16)
+            elif args.example == "uart-rx":
+                if args.sim:
+                    transport.configure_target(19, delay_ns=8, spi_resp=0x5A, i2c_ack=8)
+                words = build_uart_rx_program(max_wait=64)
+                if param == 2:
+                    param = 8
             else:
                 if args.sim:
                     transport.configure_target(11, delay_ns=0)
                 words = build_jtag_idcode_program()
             client.load_program(words)
-            result = client.run_trial(param)
+            rp2 = args.param2 if args.param2 else (5 if args.example == "uart-rx" else 0)
+            result = client.run_trial(param, run_param2=rp2)
             if args.example == "jtag":
                 result["decoded_idcode_hex"] = f"0x{decode_jtag_idcode_events(result['events']):08x}"
+            elif args.example == "swd" and len(result["events"]) >= 4:
+                result["decoded_dpidr_hex"] = f"0x{decode_swd_dpidr_events(result['events']):08x}"
             print(json.dumps(result, indent=2, sort_keys=True))
             return 0
 

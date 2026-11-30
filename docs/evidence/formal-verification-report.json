@@ -1,0 +1,8 @@
+{
+  "all_passed": true,
+  "od_shift_tx_cases": 4096,
+  "illegal_opcode_cases": 5120,
+  "cycle_budget_opcode_classes": 16,
+  "mark_capture_collision_cases": 255,
+  "rtl_formal_result": "PASS: formal_sequencer invariants verified (od=2048 illegal=5120 budget=16 fifo=OK)"
+}

@@ -849,6 +849,108 @@ class TimingExplorerTests(unittest.TestCase):
         self.assertEqual(show["auto_2d_s0"]["total_points"], 192)
         self.assertGreater(len(show["edge_capture_events"]), 0)
 
+    def test_v21_stretch_protocols_formal_disasm_waveform_and_fpga(self) -> None:
+        from tools.formal_invariants import run_formal_invariant_suite
+        from tools.postpnr_signoff_report import build_postpnr_signoff_report
+        from tools.protocol_asm import (
+            build_onewire_program,
+            build_ps2_rx_program,
+            build_swd_dpidr_program,
+            build_uart_rx_program,
+            decode_swd_dpidr_events,
+            format_disassembly_markdown,
+            verify_program_safety,
+        )
+        from tools.timing_explorer import render_program_waveform_markdown
+
+        swd_prog = build_swd_dpidr_program(half_cycles=None)
+        ps2_prog = build_ps2_rx_program(max_wait=80)
+        ow_prog = build_onewire_program(reset_low_cycles=16)
+        urx_prog = build_uart_rx_program(max_wait=64)
+        self.assertEqual(len(swd_prog), 43)
+        self.assertEqual(len(ps2_prog), 20)
+        self.assertEqual(len(ow_prog), 23)
+        self.assertEqual(len(urx_prog), 16)
+
+        for prog, od in ((swd_prog, ()), (ps2_prog, (0, 1)), (ow_prog, (0,)), (urx_prog, ())):
+            self.assertEqual(verify_program_safety(prog, run_param=2, run_param2=5, open_drain_pins=od)["verdict"], "SAFE_TO_RUN")
+            dis = format_disassembly_markdown(prog, run_param=2, run_param2=5, open_drain_pins=od)
+            self.assertIn("SAFE_TO_RUN", dis)
+
+        ow_wav = render_program_waveform_markdown(
+            ow_prog, run_param=2, pin_labels=((0, "OW_DQ"),), max_cycles=40, title="1-Wire Waveform"
+        )
+        self.assertIn("OW_DQ", ow_wav)
+        self.assertIn("Z", ow_wav)
+        self.assertIn("@MARK", ow_wav)
+
+        with IcarusSimTransport() as transport:
+            client = ProtocolClient(transport)
+            transport.reset(1)
+
+            # 1. ARM SWD DPIDR read + ACK fault branch + delay-boundary sensitivity
+            client.load_program(swd_prog)
+            transport.configure_target(16, delay_ns=15, spi_resp=0xA5, i2c_ack=1)
+            r_swd_ok = client.run_trial(2)
+            self.assertEqual(r_swd_ok["eng_state"], "ENG_HALTED")
+            self.assertEqual(decode_swd_dpidr_events(r_swd_ok["events"]), 0x2BA01477)
+
+            transport.configure_target(16, delay_ns=15, spi_resp=0xA5, i2c_ack=0)
+            r_swd_fault = client.run_trial(2)
+            self.assertEqual(r_swd_fault["events"][0]["tag"], 0xEE)
+
+            transport.configure_target(16, delay_ns=35, spi_resp=0xA5, i2c_ack=1)
+            r_swd_fast = client.run_trial(0)
+            self.assertNotEqual(
+                decode_swd_dpidr_events(r_swd_fast["events"]) if len(r_swd_fast["events"]) >= 4 else 0,
+                0x2BA01477,
+            )
+            r_swd_slow = client.run_trial(4)
+            self.assertEqual(decode_swd_dpidr_events(r_swd_slow["events"]), 0x2BA01477)
+
+            # 2. Target-clocked open-drain PS/2 receiver + phase sweep
+            client.load_program(ps2_prog)
+            transport.configure_target(17, delay_ns=10, spi_resp=0x1C, i2c_ack=8)
+            r_ps2_ok = client.run_trial(2)
+            self.assertFalse(r_ps2_ok["sim_observations"]["i2c_od_fault"])
+            self.assertEqual(r_ps2_ok["sample_reg"], 0x1C)
+
+            transport.configure_target(17, delay_ns=45, spi_resp=0x1C, i2c_ack=10)
+            r_ps2_early = client.run_trial(0)
+            self.assertNotEqual(r_ps2_early["sample_reg"], 0x1C)
+            r_ps2_late = client.run_trial(4)
+            self.assertEqual(r_ps2_late["sample_reg"], 0x1C)
+
+            # 3. Single-pin open-drain 1-Wire reset + presence detect + read slot
+            client.load_program(ow_prog)
+            transport.configure_target(18, delay_ns=10, spi_resp=0xA5, i2c_ack=1)
+            r_ow_ok = client.run_trial(2)
+            self.assertFalse(r_ow_ok["sim_observations"]["i2c_od_fault"])
+            self.assertEqual(r_ow_ok["sample_reg"], 0xA5)
+
+            transport.configure_target(18, delay_ns=10, spi_resp=0xA5, i2c_ack=0)
+            r_ow_abs = client.run_trial(2)
+            self.assertEqual(r_ow_abs["events"][0]["tag"], 0xEE)
+
+            # 4. Programmable UART RX + single-load 2D eye-diagram scan
+            client.load_program(urx_prog)
+            transport.configure_target(19, delay_ns=8, spi_resp=0x5A, i2c_ack=8)
+            r_urx = client.run_trial(8, run_param2=5)
+            self.assertEqual(r_urx["sample_reg"], 0x5A)
+            res2d = client.run_autonomous_2d_scan(
+                x_start=3, x_step=1, num_x=5, y_start=4, y_step=2, num_y=5, expected_val=0x5A
+            )
+            self.assertTrue(res2d["grid"][(5, 8)])
+            self.assertGreater(res2d["total_pass"], 0)
+            self.assertGreater(res2d["total_fail"], 0)
+
+        # 5. Formal invariant suite + post-PnR multi-corner signoff checks
+        formal_rep = run_formal_invariant_suite()
+        self.assertTrue(formal_rep["all_passed"])
+        sig_rep = build_postpnr_signoff_report()
+        self.assertTrue(sig_rep["zero_violations"])
+        self.assertGreater(sig_rep["corners"]["nom_slow_1p08V_125C"]["fmax_r2r_mhz"], 90.0)
+
 
 if __name__ == "__main__":
     unittest.main()

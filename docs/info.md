@@ -31,14 +31,17 @@ By loading a protocol program (such as SPI mode-0) once and sweeping the 12-bit 
    - `python tools/timing_explorer.py run-example --sim --example spi-mode1` (`spi`, `spi-multibyte` in `20` words vs `70` unrolled, `spi-mode1`, `spi-mode2`, `spi-mode3`, or `spi-responder` for external-controller SPI target mode)
    - `python tools/timing_explorer.py run-example --sim --example i2c-fast-compliant --i2c-ack 1` (Fast-mode compliant `387.6 kHz` w/ `t_LOW=1.30 us`; `i2c-multibyte --param 62` for 2-byte looped `LD_TX_OD` I2C in `49` words at `384.6 kHz` or `99.6 kHz` w/ `--param 248`; `i2c-400k-nominal` for steady `400 kHz` / `t_LOW=1.26 us`; `i2c-100k` for `99.8 kHz` @ `50 MHz`)
    - `python tools/timing_explorer.py run-example --sim --example jtag` (IEEE 1149.1 JTAG TAP `IDCODE` read)
+   - Zero-RTL-change post-fabrication stretch examples: `swd` (ARM Serial Wire Debug `DPIDR` `0x2ba01477`), `ps2` (target-clocked open-drain PS/2 receiver), `onewire` (single-wire open-drain reset + presence + read slots), and `uart-rx` (2D UART eye-diagram receiver), plus `disassemble` and `waveform` renders.
    - `python tools/timing_explorer.py sweep --sim --delay-ns 23 --min-low 2 --max-low 8 --method sweep --out trace.jsonl --report report.md` (sweeps SPI mode-0 `WAIT_PARAM` across a delayed target and writes a replayable trace)
    - `python tools/timing_explorer.py replay trace.jsonl` (verifies program CRC-8 and recomputes the boundary summary)
 2. **Run repository unit and Cocotb verification suites:**
    - Software timing oracle & equal-budget tests: `python -m unittest discover -s experiments -v`
    - Explorer CLI + live-RTL bridge tests: `python -m unittest discover -s tools -v`
+   - Exhaustive formal invariant suite: `python tools/formal_invariants.py` and `iverilog -g2012 -Wall -s formal_sequencer src/protocol_sequencer.v formal/formal_sequencer.v`
+   - Turnkey Artix-7 FPGA wrapper bench: `iverilog -g2012 -Wall -s tb_fpga_artix7 src/protocol_sequencer.v src/project.v fpga/artix7/tt_artix7_top.v test/tb_fpga_artix7.v`
    - Standalone sequencer testbench: `iverilog -g2012 -Wall -s tb_v1_sequencer src/protocol_sequencer.v test/tb_v1_sequencer.v`
    - Full Cocotb top-level verification (`RTL` and `GATES=yes` in a path without spaces): `cd test && make -B`
-3. **Hardware testing via UART:** `info.yaml` configures `clock_hz: 50000000` (`50 MHz`, where `ui_in[2:1] = 2'b11` gives `115200` baud; `2'b01` matches `12 MHz` and `2'b10` matches `25 MHz`). Connect a host UART to `ui_in[0]` / `uo_out[0]` and invoke `tools/timing_explorer.py --port <device> --baud <rate>`.
+3. **Hardware testing via UART / Artix-7 FPGA:** `info.yaml` configures `clock_hz: 50000000` (`50 MHz`, where `ui_in[2:1] = 2'b11` gives `115200` baud; `2'b01` matches `12 MHz` and `2'b10` matches `25 MHz`). Connect a host UART to `ui_in[0]` / `uo_out[0]` (or flash `fpga/artix7/tt_artix7_top.v` with `fpga/artix7/arty_a7_35t.xdc` on a Digilent Arty A7) and invoke `tools/timing_explorer.py --port <device> --baud <rate>`.
 
 ## External hardware
 

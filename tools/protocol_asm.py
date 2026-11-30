@@ -776,6 +776,320 @@ def build_spi_2d_program(
     return assemble(lines)
 
 
+def _rev8(val: int) -> int:
+    """Reverse the bit order of an 8-bit integer."""
+    out = 0
+    for i in range(8):
+        if (val >> i) & 1:
+            out |= 1 << (7 - i)
+    return out
+
+
+def build_swd_dpidr_program(half_cycles: Optional[int] = None) -> List[int]:
+    """Assemble an ARM SWD DPIDR read transaction (43 words <= 64) on uio[0]=SWCLK, uio[1]=SWDIO.
+
+    Sends request 0xA5 (LSB-first via `LD_TX` + `SHIFT_TX`), executes 1 turnaround cycle, checks ACK[0],
+    then reads 32-bit DPIDR across nested loops into `MARK_SAMPLE` FIFO entries. When `half_cycles` is `None`,
+    uses `WAIT_PARAM 0` to sweep clock-to-data turnaround delay at runtime.
+    """
+    if half_cycles is not None and half_cycles < 1:
+        raise ValueError("half_cycles must be >= 1 when fixed")
+    w_insn = "WAIT_PARAM 0" if half_cycles is None else f"WAIT {half_cycles - 1}"
+    lines = [
+        "OUT 0x02",
+        "OE  0x03",
+        "LD_TX 0xA5, 1",
+        "SETCOUNT 0, 8",
+        "swd_hdr:",
+        "SHIFT_TX 1, 1, 0, 0, 0",
+        w_insn,
+        "SHIFT_TX 1, 1, 0, 1, 1",
+        w_insn,
+        "LOOP 0, swd_hdr",
+        "OUT 0x00",
+        "OE  0x01",
+        w_insn,
+        "OUT 0x01",
+        w_insn,
+        "OUT 0x00",
+        w_insn,
+        "OUT_SAMPLE 0x01, 1, 1",
+        "JZ swd_fault",
+        w_insn,
+        "OUT 0x00",
+        w_insn,
+        "OUT 0x01",
+        w_insn,
+        "OUT 0x00",
+        w_insn,
+        "OUT 0x01",
+        w_insn,
+        "SETCOUNT 1, 4",
+        "swd_byte:",
+        "SETCOUNT 0, 8",
+        "swd_bit:",
+        "OUT 0x00",
+        w_insn,
+        "OUT_SAMPLE 0x01, 1, 0",
+        w_insn,
+        "LOOP 0, swd_bit",
+        "MARK_SAMPLE",
+        "LOOP 1, swd_byte",
+        "OUT 0x00",
+        w_insn,
+        "OUT 0x01",
+        "OUT 0x00",
+        "HALT 0",
+        "swd_fault:",
+        "MARK 0xEE",
+        "HALT 0",
+    ]
+    return assemble(lines)
+
+
+def decode_swd_dpidr_events(events: Sequence[Dict[str, Any]]) -> int:
+    """Reconstruct a 32-bit little-endian ARM DPIDR value from 4 MSB-sampled MARK events."""
+    if len(events) < 4:
+        raise ValueError(f"Expected >= 4 SWD DPIDR events, got {len(events)}")
+    b0 = _rev8(int(events[0]["tag"]) & 0xFF)
+    b1 = _rev8(int(events[1]["tag"]) & 0xFF)
+    b2 = _rev8(int(events[2]["tag"]) & 0xFF)
+    b3 = _rev8(int(events[3]["tag"]) & 0xFF)
+    return (b3 << 24) | (b2 << 16) | (b1 << 8) | b0
+
+
+def build_ps2_rx_program(max_wait: int = 80) -> List[int]:
+    """Assemble a target-clocked open-drain PS/2 receiver (20 words <= 64) on uio[0]=CLK, uio[1]=DATA.
+
+    Synchronizes to external target-driven falling clock edges via `WAIT_EDGE` and sweeps
+    sampling phase delay via `WAIT_PARAM 0`. Safe under `open_drain_pins=(0, 1)`.
+    """
+    if not (1 <= max_wait <= 255):
+        raise ValueError("max_wait must be in 1..255")
+    lines = [
+        "OUT 0x00",
+        "OE  0x01",
+        "WAIT 2",
+        "OE  0x00",
+        f"WAIT_EDGE 0, 0, {max_wait}",
+        "JZ ps2_timeout",
+        f"WAIT_EDGE 1, 0, {max_wait}",
+        "JZ ps2_timeout",
+        "SETCOUNT 0, 8",
+        "ps2_bit:",
+        f"WAIT_EDGE 0, 0, {max_wait}",
+        "JZ ps2_timeout",
+        "WAIT_PARAM 0",
+        "SAMPLE 1, 0",
+        f"WAIT_EDGE 1, 0, {max_wait}",
+        "JZ ps2_timeout",
+        "LOOP 0, ps2_bit",
+        "MARK_SAMPLE",
+        "HALT 0",
+        "ps2_timeout:",
+        "MARK 0xEE",
+        "HALT 0",
+    ]
+    return assemble(lines)
+
+
+def build_onewire_program(reset_low_cycles: int = 16) -> List[int]:
+    """Assemble an open-drain 1-Wire reset + presence detect + 8-bit read program (23 words <= 64) on uio[0].
+
+    Safe under `open_drain_pins=(0,)`. `WAIT_PARAM 0` sweeps read-slot sampling phase.
+    """
+    if reset_low_cycles < 2:
+        raise ValueError("reset_low_cycles must be >= 2")
+    lines = [
+        "OUT 0x00",
+        "OE  0x01",
+        f"WAIT {reset_low_cycles - 1}",
+        "OE  0x00",
+        "WAIT 4",
+        "SAMPLE 0, 1",
+        "JZ ow_present",
+        "MARK 0xEE",
+        "HALT 0",
+        "ow_present:",
+        "WAIT_EDGE 1, 0, 40",
+        "JZ ow_timeout",
+        "SETCOUNT 0, 8",
+        "ow_slot:",
+        "OE  0x01",
+        "WAIT 1",
+        "OE  0x00",
+        "WAIT_PARAM 0",
+        "SAMPLE 0, 0",
+        "WAIT 8",
+        "LOOP 0, ow_slot",
+        "MARK_SAMPLE",
+        "HALT 0",
+        "ow_timeout:",
+        "MARK 0xEF",
+        "HALT 0",
+    ]
+    return assemble(lines)
+
+
+def build_uart_rx_program(max_wait: int = 64) -> List[int]:
+    """Assemble a dual-parameter UART RX & 2D eye-diagram scanner (16 words <= 64).
+
+    Pulses trigger uio[1]=1, waits for falling start edge on uio[0], delays `WAIT_PARAM 0` cycles
+    (start-to-bit0 phase `run_param`), and loops 8 bits with `WAIT_PARAM2 0` (bit period `3 + run_param2`).
+    """
+    if not (1 <= max_wait <= 255):
+        raise ValueError("max_wait must be in 1..255")
+    lines = [
+        "OUT 0x00",
+        "OE  0x02",
+        "OUT 0x02",
+        "OUT 0x00",
+        "OE  0x00",
+        f"WAIT_EDGE 0, 0, {max_wait}",
+        "JZ urx_timeout",
+        "WAIT_PARAM 0",
+        "SETCOUNT 0, 8",
+        "urx_bit:",
+        "SAMPLE 0, 0",
+        "WAIT_PARAM2 0",
+        "LOOP 0, urx_bit",
+        "MARK_SAMPLE",
+        "HALT 0",
+        "urx_timeout:",
+        "MARK 0xEE",
+        "HALT 0",
+    ]
+    return assemble(lines)
+
+
+def disassemble_word(word: int, pc: int = 0) -> Dict[str, Any]:
+    """Decode a single 16-bit sequencer instruction word into mnemonic, operands, and cycle cost."""
+    w = word & 0xFFFF
+    op = (w >> 12) & 0xF
+    imm = w & 0xFFF
+    mnem = "ILLEGAL"
+    ops = f"0x{imm:03x}"
+    cyc = "1"
+    if op == 0x0:
+        mnem, ops, cyc = "NOP", "-", "1"
+    elif op == 0x1:
+        mnem, ops, cyc = "OUT", f"0x{imm & 0xFF:02x}", "1"
+    elif op == 0x2:
+        mnem, ops, cyc = "OE", f"0x{imm & 0xFF:02x}", "1"
+    elif op == 0x3:
+        mnem, ops, cyc = "WAIT", f"{imm}", f"{1 + imm}"
+    elif op == 0x4:
+        pin = imm & 0x7
+        no_shift = (imm >> 11) & 1
+        mnem, ops, cyc = "SAMPLE", f"pin={pin}, no_shift={no_shift}", "1"
+    elif op == 0x5:
+        mnem, ops, cyc = "JZ", f"pc={imm & 0x3F}", "1"
+    elif op == 0x6:
+        mnem, ops, cyc = "JMP", f"pc={imm & 0x3F}", "1"
+    elif op == 0x7:
+        ctr = (imm >> 8) & 1
+        tgt = imm & 0x3F
+        mnem, ops, cyc = "LOOP", f"ctr={ctr}, pc={tgt}", "1"
+    elif op == 0x8:
+        ctr = (imm >> 8) & 1
+        cnt = imm & 0xFF
+        mnem, ops, cyc = "SETCOUNT", f"ctr={ctr}, cnt={cnt}", "1"
+    elif op == 0x9:
+        if (imm >> 8) & 1:
+            mnem, ops, cyc = "MARK_SAMPLE", "(sample_reg)", "1"
+        else:
+            mnem, ops, cyc = "MARK", f"0x{imm & 0xFF:02x}", "1"
+    elif op == 0xA:
+        mnem, ops, cyc = "HALT", f"keep_oe={imm & 1}", "1 (stop)"
+    elif op == 0xB:
+        val = imm & 0xFF
+        pin = (imm >> 8) & 0x7
+        no_shift = (imm >> 11) & 1
+        mnem, ops, cyc = "OUT_SAMPLE", f"val=0x{val:02x}, pin={pin}, no_shift={no_shift}", "1"
+    elif op == 0xC:
+        sel = (imm >> 8) & 1
+        off = imm & 0xFF
+        mnem = "WAIT_PARAM2" if sel else "WAIT_PARAM"
+        pname = "p2" if sel else "p1"
+        ops = f"off={off}"
+        cyc = f"1+min(4095,{pname}+{off})"
+    elif op == 0xD:
+        pol = (imm >> 11) & 1
+        pin = (imm >> 8) & 0x7
+        mw = imm & 0xFF
+        mnem = "WAIT_EDGE"
+        ops = f"pol={pol}, pin={pin}, max={mw if mw else 'p1'}"
+        cyc = f"1..{mw if mw else 'p1'}"
+    elif op == 0xE:
+        if (imm >> 11) & 1:
+            do_sh = (imm >> 10) & 1
+            cval = (imm >> 9) & 1
+            cpin = (imm >> 6) & 0x7
+            rpin = (imm >> 3) & 0x7
+            tpin = imm & 0x7
+            mnem = "SHIFT_TX"
+            ops = f"tx={tpin}, rx={rpin}, clk={cpin}, cval={cval}, shift={do_sh}"
+            cyc = "1"
+        elif ((imm >> 10) & 1) == 0:
+            od = (imm >> 9) & 1
+            lsb = (imm >> 8) & 1
+            val = imm & 0xFF
+            mnem = "LD_TX_OD" if od else "LD_TX"
+            ops = f"val=0x{val:02x}, lsb={lsb}"
+            cyc = "1"
+        else:
+            mnem, ops, cyc = "RESERVED_0xE", f"0x{w:04x}", "1 (fault)"
+    else:
+        mnem, ops, cyc = "ILLEGAL_0xF", f"0x{w:04x}", "1 (fault)"
+    return {
+        "pc": pc,
+        "word": w,
+        "word_hex": f"0x{w:04x}",
+        "opcode": f"0x{op:x}",
+        "mnemonic": mnem,
+        "operands": ops,
+        "cycle_formula": cyc,
+    }
+
+
+def disassemble_program(words: Sequence[int]) -> List[Dict[str, Any]]:
+    """Disassemble a sequence of 16-bit instruction words."""
+    return [disassemble_word(w, pc=i) for i, w in enumerate(words)]
+
+
+def format_disassembly_markdown(
+    words: Sequence[int],
+    *,
+    run_param: int = 0,
+    run_param2: int = 0,
+    open_drain_pins: Sequence[int] = (),
+    title: str = "Sequencer Disassembly",
+) -> str:
+    """Render an annotated Markdown disassembly, timing bounds, and static safety summary."""
+    rows = disassemble_program(words)
+    bounds = analyze_timing_bounds(words, run_param=run_param, run_param2=run_param2)
+    safety = verify_program_safety(
+        words,
+        run_param=run_param,
+        run_param2=run_param2,
+        open_drain_pins=open_drain_pins,
+    )
+    crc, s8 = program_checksums(words)
+    lines = [
+        f"# {title}",
+        "",
+        f"- **Length:** `{len(words)} / {PROG_DEPTH}` words (`crc8=0x{crc:02x}`, `sum8=0x{s8:02x}`)",
+        f"- **Static timing bounds (`p1={run_param}, p2={run_param2}`):** `bounded={bounds['bounded']}`, `cycles=[{bounds['min_cycles']}, {bounds['max_cycles']}]`",
+        f"- **Pre-load safety (`od_pins={list(open_drain_pins)}`):** `{safety['verdict']}`, `driven_pin_mask={safety['driven_pin_mask']}`",
+        "",
+        "| PC | Word | Mnemonic | Operands | Cycles |",
+        "|---|---|---|---|---|",
+    ]
+    for r in rows:
+        lines.append(f"| {r['pc']:02d} | `{r['word_hex']}` | `{r['mnemonic']}` | `{r['operands']}` | `{r['cycle_formula']}` |")
+    return "\n".join(lines) + "\n"
+
+
 def predict_straight_line_cycles(words: Sequence[int], run_param: int, run_param2: int = 0) -> Dict[str, Any]:
     """Statically compute exact cycle_cnt and MARK offsets for branch/loop-free programs."""
     cycles = 0
@@ -1497,6 +1811,10 @@ if __name__ == "__main__":
             "i2c_stretch",
             "spi_target",
             "jtag_idcode",
+            "swd",
+            "ps2",
+            "onewire",
+            "uart_rx",
         ],
         required=True,
     )
@@ -1529,6 +1847,14 @@ if __name__ == "__main__":
         prog = build_i2c_stretch_probe_program()
     elif args.example == "spi_target":
         prog = build_spi_target_responder_program(0x5A)
+    elif args.example == "swd":
+        prog = build_swd_dpidr_program(half_cycles=None)
+    elif args.example == "ps2":
+        prog = build_ps2_rx_program()
+    elif args.example == "onewire":
+        prog = build_onewire_program()
+    elif args.example == "uart_rx":
+        prog = build_uart_rx_program()
     else:
         prog = build_jtag_idcode_program()
     crc, s8 = program_checksums(prog)

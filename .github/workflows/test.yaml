@@ -74,6 +74,16 @@ jobs:
           vvp ci_artifacts/jtag.vvp | tee ci_artifacts/tb_jtag_tap.log
           grep -q "^PASS:" ci_artifacts/tb_jtag_tap.log
 
+          iverilog -g2012 -Wall -s formal_sequencer -o ci_artifacts/formal.vvp src/protocol_sequencer.v formal/formal_sequencer.v > ci_artifacts/formal_compile.log 2>&1
+          if [ -s ci_artifacts/formal_compile.log ]; then cat ci_artifacts/formal_compile.log; exit 1; fi
+          vvp ci_artifacts/formal.vvp | tee ci_artifacts/formal_sequencer.log
+          grep -q "^PASS:" ci_artifacts/formal_sequencer.log
+
+          iverilog -g2012 -Wall -s tb_fpga_artix7 -o ci_artifacts/fpga.vvp src/protocol_sequencer.v src/project.v fpga/artix7/tt_artix7_top.v test/tb_fpga_artix7.v > ci_artifacts/fpga_compile.log 2>&1
+          if [ -s ci_artifacts/fpga_compile.log ]; then cat ci_artifacts/fpga_compile.log; exit 1; fi
+          vvp ci_artifacts/fpga.vvp | tee ci_artifacts/tb_fpga_artix7.log
+          grep -q "^PASS:" ci_artifacts/tb_fpga_artix7.log
+
       - name: Upload standalone RTL logs
         if: always()
         uses: actions/upload-artifact@v7
@@ -130,6 +140,14 @@ jobs:
           python tools/independent_target_eval.py --md-out ci_artifacts/independent_target_report.md --json-out ci_artifacts/independent_target_report.json
           python tools/isa_diff_fuzz.py --seeds 150 --md-out ci_artifacts/isa_diff_report.md --json-out ci_artifacts/isa_diff_report.json
           python tools/spi_responder_char.py --md-out ci_artifacts/spi_responder_limits.md --json-out ci_artifacts/spi_responder_limits.json
+          python tools/formal_invariants.py --md-out ci_artifacts/formal_report.md --json-out ci_artifacts/formal_report.json
+          python tools/postpnr_signoff_report.py --md-out ci_artifacts/postpnr_signoff.md
+          python tools/timing_explorer.py run-example --sim --example swd --param 2 > ci_artifacts/swd_example.json
+          python tools/timing_explorer.py run-example --sim --example ps2 --param 2 > ci_artifacts/ps2_example.json
+          python tools/timing_explorer.py run-example --sim --example onewire --param 2 > ci_artifacts/onewire_example.json
+          python tools/timing_explorer.py run-example --sim --example uart-rx > ci_artifacts/uart_rx_example.json
+          python tools/timing_explorer.py disassemble --example swd > ci_artifacts/swd_disasm.md
+          python tools/timing_explorer.py waveform --example onewire --param 2 > ci_artifacts/onewire_waveform.md
           python tools/timing_explorer.py scan --sim --delay-ns 37 --start 0 --step 1 --steps 16 --expect 0xAA > ci_artifacts/scan_cli.json
           python tools/timing_explorer.py sweep --sim --delay-ns 23 --min-low 2 --max-low 8 --method sweep --out ci_artifacts/ci_trace.jsonl --report ci_artifacts/ci_report.md
           python tools/timing_explorer.py replay ci_artifacts/ci_trace.jsonl --sim --exec --trials 2 | tee ci_artifacts/ci_replay.json
