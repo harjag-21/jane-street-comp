@@ -1393,13 +1393,15 @@ async def test_v3_mitm_mailbox_bridge_and_la_capture(dut):
     assert (await load_program(dut, l1_prog))[2] == 0
 
     dut.uio_in.value = 0xFF  # CS_N=1 idle, SCLK idle before start
-    assert (await send_cmd(dut, UART_OP_START_DUAL, req_id=43, arg0=0x03, arg1=0, arg2=0, arg3=0))[2] == 0
-    await ClockCycles(dut.clk, 4)
-
-    uart_mon = cocotb.start_soon(uart_read_byte(dut, dut.uio_out, bit=4))
 
     async def spi_host_send(tx_byte):
-        # CS_N=0 (bit0=0), SCLK=0 (bit1=0)
+        for _ in range(2500):
+            await ClockCycles(dut.clk, 1)
+            if (int(dut.uio_oe.value) >> 3) & 1:
+                break
+        else:
+            raise AssertionError("Bridge Lane 0 never asserted MISO OE")
+        await ClockCycles(dut.clk, 2)
         for bit_idx in range(7, -1, -1):
             mosi = (tx_byte >> bit_idx) & 1
             val = 0xF8 | (mosi << 2)  # CS=0, SCLK=0, MOSI=mosi, rest=1
@@ -1409,7 +1411,30 @@ async def test_v3_mitm_mailbox_bridge_and_la_capture(dut):
             await ClockCycles(dut.clk, 6)
         dut.uio_in.value = 0xFD  # CS=1, SCLK=0
 
-    await spi_host_send(0xC3)
+    async def uart_bridge_read():
+        for _ in range(3000):
+            await ClockCycles(dut.clk, 1)
+            if ((int(dut.uio_oe.value) >> 4) & 1) and ((int(dut.uio_out.value) >> 4) & 1):
+                break
+        else:
+            raise AssertionError("Bridge Lane 1 UART TX never went idle high")
+        for _ in range(3000):
+            await ClockCycles(dut.clk, 1)
+            if ((int(dut.uio_out.value) >> 4) & 1) == 0:
+                break
+        else:
+            raise AssertionError("Bridge Lane 1 UART TX start bit timed out")
+        await ClockCycles(dut.clk, CLKS_PER_BIT + CLKS_PER_BIT // 2 - 1)
+        val = 0
+        for idx in range(8):
+            val |= ((int(dut.uio_out.value) >> 4) & 1) << idx
+            await ClockCycles(dut.clk, CLKS_PER_BIT)
+        return val
+
+    spi_task = cocotb.start_soon(spi_host_send(0xC3))
+    uart_mon = cocotb.start_soon(uart_bridge_read())
+    assert (await send_cmd(dut, UART_OP_START_DUAL, req_id=43, arg0=0x03, arg1=0, arg2=0, arg3=0))[2] == 0
+    await spi_task
     bridged_byte = await uart_mon
     assert bridged_byte == 0xC3, f"SPI->UART bridge forwarded wrong byte: 0x{bridged_byte:02x}"
 
@@ -1448,10 +1473,19 @@ async def test_v3_stateful_target_guard_crc_txfifo_and_fastbaud(dut):
     mosi_bytes = []
 
     async def spi_mosi_sniffer():
+        prev_clk = (int(dut.uio_out.value) >> 1) & 1
         for _ in range(3):
             b = 0
             for _ in range(8):
-                await wait_rising_bit(dut.uio_out, bit=1)
+                for _ in range(3000):
+                    await ClockCycles(dut.clk, 1)
+                    cur_clk = (int(dut.uio_out.value) >> 1) & 1
+                    if not prev_clk and cur_clk:
+                        prev_clk = cur_clk
+                        break
+                    prev_clk = cur_clk
+                else:
+                    raise AssertionError("CRC8 TX SCLK rising edge timed out")
                 b = ((b << 1) | ((int(dut.uio_out.value) >> 2) & 1)) & 0xFF
             mosi_bytes.append(b)
 
@@ -1468,10 +1502,15 @@ async def test_v3_stateful_target_guard_crc_txfifo_and_fastbaud(dut):
     flash_prog = build_spi_flash_target_program(jedec_id=0xEF, status_reg=0x02)
     assert (await load_program(dut, flash_prog))[2] == 0
 
-    async def run_flash_host(abort_early=False):
+    async def flash_host(abort_early=False):
         dut.uio_in.value = 0xFF
-        assert (await send_cmd(dut, UART_OP_START, req_id=66 + (1 if abort_early else 0), arg0=120, arg1=0, arg2=0, arg3=0))[2] == 0
-        await ClockCycles(dut.clk, 6)
+        for _ in range(2500):
+            await ClockCycles(dut.clk, 1)
+            if (int(dut.uo_out.value) >> 1) & 1:
+                break
+        else:
+            raise AssertionError("SPI Flash target never became trial_active")
+        await ClockCycles(dut.clk, 4)
         miso_byte = 0
         cmd = 0x9F
         for idx in range(7, -1, -1):
@@ -1484,22 +1523,29 @@ async def test_v3_stateful_target_guard_crc_txfifo_and_fastbaud(dut):
                 dut.uio_in.value = 0xFD  # premature CS=1 glitch during command byte!
                 await ClockCycles(dut.clk, 8)
                 return None
+        dut.uio_in.value = 0xF8
+        await ClockCycles(dut.clk, 10)  # allow DUT CMP_EQ -> LD_TX -> SHIFT_TX setup
         for _ in range(8):
-            dut.uio_in.value = 0xF8
-            await ClockCycles(dut.clk, 8)
+            dut.uio_in.value = 0xFA  # SCLK=1
+            await ClockCycles(dut.clk, 4)
             miso_byte = ((miso_byte << 1) | ((int(dut.uio_out.value) >> 3) & 1)) & 0xFF
-            dut.uio_in.value = 0xFA
+            await ClockCycles(dut.clk, 4)
+            dut.uio_in.value = 0xF8  # SCLK=0
             await ClockCycles(dut.clk, 8)
         dut.uio_in.value = 0xFD
         return miso_byte
 
-    jedec = await run_flash_host(abort_early=False)
+    ft_ok = cocotb.start_soon(flash_host(abort_early=False))
+    assert (await send_cmd(dut, UART_OP_START, req_id=66, arg0=120, arg1=0, arg2=0, arg3=0))[2] == 0
+    jedec = await ft_ok
     assert (await wait_halted_or_fault(dut)) == 2
     assert jedec == 0xEF, f"expected SPI Flash JEDEC ID 0xEF, got 0x{jedec:02x}"
     ev_ok = await send_cmd(dut, UART_OP_POP_EVENT, req_id=68)
     assert ev_ok[4] == 0x9F, f"expected JEDEC MARK 0x9F, got {ev_ok}"
 
-    await run_flash_host(abort_early=True)
+    ft_gl = cocotb.start_soon(flash_host(abort_early=True))
+    assert (await send_cmd(dut, UART_OP_START, req_id=67, arg0=120, arg1=0, arg2=0, arg3=0))[2] == 0
+    await ft_gl
     assert (await wait_halted_or_fault(dut)) == 2
     assert int(dut.uio_oe.value) == 0, "CS glitch abort must release uio_oe cleanly"
     ev_gl = await send_cmd(dut, UART_OP_POP_EVENT, req_id=69)
@@ -1509,8 +1555,8 @@ async def test_v3_stateful_target_guard_crc_txfifo_and_fastbaud(dut):
     ext_prog = [0xE62A, 0x9077, 0xA000]  # WAIT_EXT_TRIG; MARK 0x77; HALT 0
     assert (await load_program(dut, ext_prog))[2] == 0
     dut.ui_in.value = 0x01  # ext_trig=0
-    assert (await send_cmd(dut, UART_OP_START, req_id=70, arg0=200, arg1=0, arg2=0, arg3=0))[2] == 0
-    await ClockCycles(dut.clk, 20)
+    assert (await send_cmd(dut, UART_OP_START, req_id=70, arg0=(2000 & 0xFF), arg1=((2000 >> 8) & 0x0F), arg2=0, arg3=0))[2] == 0
+    await ClockCycles(dut.clk, 15)
     assert ((int(dut.uo_out.value) >> 3) & 0x3) == 1, "expected engine to stay running waiting on EXT_TRIG=0"
     dut.ui_in.value = 0x09  # pulse ui_in[3]=1 (keeping UART RX bit 0 idle high)
     await ClockCycles(dut.clk, 5)
@@ -1534,11 +1580,19 @@ async def test_v3_stateful_target_guard_crc_txfifo_and_fastbaud(dut):
         await ClockCycles(dut.clk, fast_div)
 
     async def fast_read_byte():
-        await wait_falling_bit(dut.uo_out, bit=0)
-        await ClockCycles(dut.clk, fast_div + fast_div // 2)
+        prev = int(dut.uo_out.value) & 1
+        for _ in range(3000):
+            await ClockCycles(dut.clk, 1)
+            cur = int(dut.uo_out.value) & 1
+            if prev and not cur:
+                break
+            prev = cur
+        else:
+            raise AssertionError("FAST_BAUD response start bit timed out")
+        await ClockCycles(dut.clk, fast_div + fast_div // 2 - 1)
         v = 0
         for bi in range(8):
-            v |= ((int(dut.uo_out.value) >> 0) & 1) << bi
+            v |= (int(dut.uo_out.value) & 1) << bi
             await ClockCycles(dut.clk, fast_div)
         return v
 
