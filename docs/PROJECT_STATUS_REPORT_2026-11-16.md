@@ -1,12 +1,12 @@
 # Timing Boundary Explorer — Project Status Report
 
-**Report date:** 2026-11-16  
-**Repository:** `Jane Street ASIC` (`feat/v1-engine`; `master` holds the hardened v0.1 baseline at `67f63ab`)  
-**Purpose:** high-level snapshot of verified deliverables, physical hardening results, current evidence limits, and remaining submission gates. Detailed logs and exact claim boundaries live in `docs/COMPETITION_PLAN_AND_EVIDENCE.md`.
+**Updated:** v3.0 Flagship (`exp/v3-flagship`, branched from hardened `v2.0-final` `master` @ `412e6d0`; original historical report date `2026-11-16`)  
+**Repository:** `Jane Street ASIC` (`exp/v3-flagship` holds v3.0 Flagship extensions; `master` holds the signed-off v2.0 baseline `412e6d0` / `v2.0-final`)  
+**Purpose:** high-level snapshot of verified deliverables, physical hardening results, current evidence limits, and remaining submission gates. Detailed logs and exact claim boundaries live in `docs/COMPETITION_PLAN_AND_EVIDENCE.md` and the v3 evidence reports (`docs/evidence/rtl-v3-*.md`).
 
 ## Executive summary
 
-Phases A, C, D, and the host Timing Boundary Explorer pipeline of Phase E are now implemented and verified:
+Phases A–6 delivered the signed-off `v2.0-final` baseline (`412e6d0`), and **`exp/v3-flagship` (v3.0)** adds dual-lane synchronized execution with internal wired-AND crossbar + 1-byte mailbox, hardware BER/Bathtub scanning (`0x24`–`0x25`), 32-entry RLE Logic Analyzer aliasing (`cfg_la_en`), `WAIT_EDGE_GUARD` (`0xE7xx`), `CMP_EQ` (`0xE5xx`), replayable `8`-byte TX FIFO + CRC/LFSR engine (`0x26`–`0x27`), `EXT_TRIG` (`ui_in[3]`), `FAST_BAUD` (`ui_in[4]`), and unbounded SymbiYosys BMC + k-induction SMT proofs (`formal/protocol_sequencer.sby`):
 
 - **v0.1 baseline (`master` / `67f63ab`):** Passed RTL simulation (`2/2` Cocotb + standalone Icarus) and full Tiny Tapeout IHP CMOS5L hardening (`80/80` stages, Antenna/LVS/Magic DRC passed, `2.440%` utilization).
 - **v1 programmable protocol engine (`feat/v1-engine` / `3194176`):** Replaced the fixed SPI block with a `64 × 16`-word deterministic microsequencer (`src/protocol_sequencer.v`), CRC-8-verified UART loader + `ena & rst_n` deselection reset (`src/project.v`), assembler (`tools/protocol_asm.py`), and live host Timing Boundary Explorer CLI + RTL bridge (`tools/timing_explorer.py`, `tools/sim_explorer_tb.v`).

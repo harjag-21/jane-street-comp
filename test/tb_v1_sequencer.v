@@ -17,6 +17,20 @@ module tb_v1_sequencer;
   reg [15:0] cfg_cycle_budget = 16'd0;
   reg [7:0] cfg_cap_mask = 8'h00;
   reg [1:0] cfg_cap_mode = 2'b00;
+  reg cfg_rx_lsb = 1'b0;
+  reg [1:0] cfg_crc_mode = 2'd0;
+  reg cfg_crc_on_rx = 1'b0;
+  reg [15:0] cfg_crc_poly = 16'h0007;
+  reg crc_seed_we = 1'b0;
+  reg [15:0] crc_seed_wdata = 16'h0000;
+  reg tx_fifo_clear = 1'b0;
+  reg tx_fifo_push = 1'b0;
+  reg [7:0] tx_fifo_wdata = 8'h00;
+  reg [7:0] peer_mbox_data = 8'h00;
+  reg peer_mbox_valid = 1'b0;
+  reg mbox_tx_pop_in = 1'b0;
+  reg peer_trig_in = 1'b0;
+  reg ext_trig_in = 1'b0;
   reg event_pop = 0;
 
   wire [3:0] event_count;
@@ -30,6 +44,12 @@ module tb_v1_sequencer;
   wire [15:0] cycle_cnt;
   wire [7:0] last_mark_tag;
   wire [2:0] stop_reason;
+  wire [15:0] crc_reg;
+  wire [3:0] tx_fifo_count;
+  wire [7:0] mbox_tx_data;
+  wire mbox_tx_valid;
+  wire peer_mbox_pop;
+  wire trig_out;
   wire [7:0] uio_out, uio_oe;
   wire trial_active;
 
@@ -61,6 +81,20 @@ module tb_v1_sequencer;
     .cfg_cycle_budget(cfg_cycle_budget),
     .cfg_cap_mask(cfg_cap_mask),
     .cfg_cap_mode(cfg_cap_mode),
+    .cfg_rx_lsb(cfg_rx_lsb),
+    .cfg_crc_mode(cfg_crc_mode),
+    .cfg_crc_on_rx(cfg_crc_on_rx),
+    .cfg_crc_poly(cfg_crc_poly),
+    .crc_seed_we(crc_seed_we),
+    .crc_seed_wdata(crc_seed_wdata),
+    .tx_fifo_clear(tx_fifo_clear),
+    .tx_fifo_push(tx_fifo_push),
+    .tx_fifo_wdata(tx_fifo_wdata),
+    .peer_mbox_data(peer_mbox_data),
+    .peer_mbox_valid(peer_mbox_valid),
+    .mbox_tx_pop_in(mbox_tx_pop_in),
+    .peer_trig_in(peer_trig_in),
+    .ext_trig_in(ext_trig_in),
     .event_pop(event_pop),
     .event_count_o(event_count),
     .event_overflow_o(event_overflow),
@@ -73,6 +107,12 @@ module tb_v1_sequencer;
     .cycle_cnt_o(cycle_cnt),
     .last_mark_tag_o(last_mark_tag),
     .stop_reason_o(stop_reason),
+    .crc_reg_o(crc_reg),
+    .tx_fifo_count_o(tx_fifo_count),
+    .mbox_tx_data_o(mbox_tx_data),
+    .mbox_tx_valid_o(mbox_tx_valid),
+    .peer_mbox_pop_o(peer_mbox_pop),
+    .trig_out_o(trig_out),
     .uio_in(bus_pins),
     .uio_out_o(uio_out),
     .uio_oe_o(uio_oe),
@@ -924,6 +964,154 @@ module tb_v1_sequencer;
     end
   endtask
 
+  task test_v3_isa_features;
+    integer k;
+    reg [7:0] tag;
+    reg [15:0] ts;
+    reg [15:0] c0, c1;
+    begin
+      // (1) CMP_EQ + rx_lsb_first: sample 0xA5 LSB-first directly into sample_reg=0xA5
+      clear_imem;
+      cfg_rx_lsb = 1'b1;
+      load_word(6'd0, insn(OP_SETCOUNT, 12'd8));
+      load_word(6'd1, insn(OP_SAMPLE,   12'h003));
+      load_word(6'd2, insn(OP_LOOP,     12'd1));
+      load_word(6'd3, insn(OP_TX,       12'h5A5)); // CMP_EQ 0xA5 -> 1
+      load_word(6'd4, insn(OP_JZ,       12'd7));
+      load_word(6'd5, insn(OP_MARK,     12'h011));
+      load_word(6'd6, insn(OP_JMP,      12'd8));
+      load_word(6'd7, insn(OP_MARK,     12'h0FF));
+      load_word(6'd8, insn(OP_HALT,     12'h000));
+      prog_valid = 1;
+      target_drive_en = 8'h08;
+      @(negedge clk); cmd_param = 12'd0; cmd_start = 1;
+      @(posedge clk); #1; cmd_start = 0;
+      @(posedge clk); #1; // SETCOUNT executed
+      for (k = 0; k < 8; k = k + 1) begin
+        @(negedge clk);
+        target_drive_val = (((8'hA5 >> k) & 1) ? 8'h08 : 8'h00);
+        @(posedge clk); #1; // SAMPLE
+        @(posedge clk); #1; // LOOP
+      end
+      for (k = 0; k < 10 && eng_state == 2'd1; k = k + 1) @(posedge clk);
+      #1;
+      cfg_rx_lsb = 1'b0; target_drive_en = 8'h00;
+      check(eng_state == 2'd2 && sample_reg == 8'hA5 && last_mark_tag == 8'h11,
+            "rx_lsb_first + CMP_EQ matched 0xA5 directly");
+      pop_event(tag, ts);
+
+      // (2) WAIT_EDGE_GUARD: guard pin=0 pol=0, edge pin=1 pol=1
+      clear_imem;
+      load_word(6'd0, insn(OP_TX, 12'h709)); // WAIT_EDGE_GUARD g_pol=0 g_pin=0 e_pol=1 e_pin=1 (0x709)
+      load_word(6'd1, insn(OP_JZ, 12'd4));
+      load_word(6'd2, insn(OP_MARK, 12'h0A1)); // hit
+      load_word(6'd3, insn(OP_HALT, 12'h000));
+      load_word(6'd4, insn(OP_MARK, 12'h0E0)); // guard abort or timeout
+      load_word(6'd5, insn(OP_HALT, 12'h000));
+      prog_valid = 1;
+      // 2a: guard aborts immediately when pin0 raises to 1 mid-wait
+      target_drive_en = 8'h03;
+      target_drive_val = 8'h00; // pin0=0 (guard ok), pin1=0
+      @(negedge clk); cmd_param = 12'd20; cmd_start = 1;
+      @(posedge clk); #1; cmd_start = 0;
+      @(posedge clk); #1; // WAIT_EDGE_GUARD armed
+      @(negedge clk); target_drive_val = 8'h01; // pin0 rises -> guard violated!
+      repeat (5) @(posedge clk); #1;
+      check(eng_state == 2'd2 && last_mark_tag == 8'hE0 && cycle_cnt == 16'd5,
+            "WAIT_EDGE_GUARD aborted cleanly on guard violation");
+      pop_event(tag, ts);
+      // 2b: edge hits while guard pin0 stays 0
+      target_drive_val = 8'h00;
+      @(negedge clk); cmd_param = 12'd20; cmd_start = 1;
+      @(posedge clk); #1; cmd_start = 0;
+      @(posedge clk); #1;
+      @(negedge clk); target_drive_val = 8'h02; // pin1 rises while pin0==0
+      repeat (5) @(posedge clk); #1;
+      target_drive_en = 8'h00;
+      check(eng_state == 2'd2 && last_mark_tag == 8'hA1,
+            "WAIT_EDGE_GUARD succeeded on edge while guard held");
+      pop_event(tag, ts);
+
+      // (3) LD_TX_FIFO replay + Hardware CRC-8/07 TX + CRC_TO_TX_LO
+      @(negedge clk); tx_fifo_clear = 1'b1; @(posedge clk); #1; tx_fifo_clear = 1'b0;
+      @(negedge clk); tx_fifo_push = 1'b1; tx_fifo_wdata = 8'hA5; @(posedge clk); #1;
+      tx_fifo_wdata = 8'h3C; @(posedge clk); #1;
+      tx_fifo_push = 1'b0;
+      check(tx_fifo_count == 4'd2, "TX FIFO loaded 2 bytes");
+      cfg_crc_mode = 2'd1; // CRC-8
+      cfg_crc_on_rx = 1'b0; // feed TX shifts
+      cfg_crc_poly = 16'h0007;
+      clear_imem;
+      load_word(6'd0, insn(OP_OE,  12'h007));
+      load_word(6'd1, insn(OP_TX,  12'h600)); // LD_TX_FIFO (MSB, push-pull) -> 0xA5
+      load_word(6'd2, insn(OP_SETCOUNT, 12'd8));
+      load_word(6'd3, insn(OP_TX,  12'hC02)); // SHIFT_TX tx=2,rx=0,clk=0,clk_val=0,shift=1
+      load_word(6'd4, insn(OP_LOOP, 12'd3));
+      load_word(6'd5, insn(OP_TX,  12'h612)); // CRC_TO_TX_LO (puts crc8_07([0xA5])=0x72 into tx_reg)
+      load_word(6'd6, insn(OP_HALT, 12'h000));
+      prog_valid = 1;
+      start_and_wait(12'd0);
+      check(eng_state == 2'd2 && crc_reg[7:0] == 8'h72, "CRC-8/07 of 0xA5 == 0x72");
+      // Second run replays TX FIFO cleanly!
+      start_and_wait(12'd0);
+      check(eng_state == 2'd2 && crc_reg[7:0] == 8'h72 && tx_fifo_count == 4'd2,
+            "TX FIFO replayed across consecutive starts");
+      cfg_crc_mode = 2'd0;
+
+      // (4) LFSR_STEP + WAIT_LFSR preservation across runs + CRC-16 + Parity
+      @(negedge clk); crc_seed_we = 1'b1; crc_seed_wdata = 16'hACE1; @(posedge clk); #1;
+      crc_seed_we = 1'b0;
+      clear_imem;
+      load_word(6'd0, insn(OP_TX, 12'h61A)); // WAIT_LFSR mask=2 (0..3 jitter cycles)
+      load_word(6'd1, insn(OP_HALT, 12'h000));
+      prog_valid = 1;
+      start_and_wait(12'd2);
+      c0 = cycle_cnt;
+      start_and_wait(12'd2);
+      c1 = cycle_cnt;
+      check(crc_reg != 16'hACE1 && crc_reg != 16'h0000, "LFSR stepped and preserved across cmd_start");
+      check(c0 >= 16'd4 && c0 <= 16'd7 && c1 >= 16'd4 && c1 <= 16'd7, "WAIT_LFSR bounded within param+[0..3]");
+
+      // (5) Mailbox, Peer Trigger, External Trigger, and Reserved 0xE6xx fault
+      clear_imem;
+      load_word(6'd0, insn(OP_TX, 12'h62A)); // WAIT_EXT_TRIG
+      load_word(6'd1, insn(OP_JZ, 12'd6));
+      load_word(6'd2, insn(OP_TX, 12'h629)); // WAIT_PEER_TRIG
+      load_word(6'd3, insn(OP_JZ, 12'd6));
+      load_word(6'd4, insn(OP_TX, 12'h623)); // MBOX_RECV_SAMPLE
+      load_word(6'd5, insn(OP_TX, 12'h620)); // MBOX_SEND_SAMPLE
+      load_word(6'd6, insn(OP_HALT, 12'h000));
+      prog_valid = 1;
+      peer_mbox_data = 8'hD7;
+      peer_mbox_valid = 1'b1;
+      @(negedge clk); cmd_param = 12'd20; cmd_start = 1;
+      @(posedge clk); #1; cmd_start = 0;
+      @(posedge clk); #1;
+      @(negedge clk); ext_trig_in = 1'b1;
+      @(posedge clk); #1; ext_trig_in = 1'b0;
+      @(negedge clk); peer_trig_in = 1'b1;
+      @(posedge clk); #1; peer_trig_in = 1'b0;
+      for (k = 0; k < 20 && eng_state == 2'd1; k = k + 1) begin
+        if (peer_mbox_pop) peer_mbox_valid = 1'b0;
+        @(posedge clk); #1;
+      end
+      peer_mbox_valid = 1'b0;
+      check(eng_state == 2'd2 && sample_reg == 8'hD7 && mbox_tx_valid == 1'b1 && mbox_tx_data == 8'hD7,
+            "EXT_TRIG + PEER_TRIG + MBOX_RECV_SAMPLE + MBOX_SEND_SAMPLE worked end to end");
+      @(negedge clk); mbox_tx_pop_in = 1'b1; @(posedge clk); #1; mbox_tx_pop_in = 1'b0;
+      check(mbox_tx_valid == 1'b0, "mbox_tx_pop_in cleared mbox_tx_valid");
+
+      // Reserved 0xE604 must trap cleanly to ENG_FAULT + Hi-Z
+      clear_imem;
+      load_word(6'd0, insn(OP_OE, 12'h0FF));
+      load_word(6'd1, 16'hE604);
+      prog_valid = 1;
+      start_and_wait(12'd0);
+      check(eng_state == 2'd3 && uio_oe == 8'h00 && stop_reason == 3'd2,
+            "Reserved 0xE604 triggered Hi-Z ENG_FAULT");
+    end
+  endtask
+
   initial begin
     #500000;
     $display("FAIL: global simulation timeout at time=%0t pc=%0d state=%0d", $time, pc, eng_state);
@@ -952,8 +1140,10 @@ module tb_v1_sequencer;
     test_rtl_loophole_regressions;
     $display("Running test_v2_sequencer_features");
     test_v2_sequencer_features;
+    $display("Running test_v3_isa_features");
+    test_v3_isa_features;
 
-    if (errors == 0) $display("PASS: v1+v2 protocol_sequencer ISA + UART + SPI sweep + I2C + WAIT_EDGE + OP_TX + loophole + sync/budget/capture/param2 tests passed");
+    if (errors == 0) $display("PASS: v1+v2+v3 protocol_sequencer ISA + UART + SPI sweep + I2C + WAIT_EDGE/GUARD + OP_TX + FIFO + CRC/LFSR + MBOX tests passed");
     else $display("FAIL: %0d checks failed", errors);
     $finish_and_return(errors != 0);
   end

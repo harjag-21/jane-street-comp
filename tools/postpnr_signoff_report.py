@@ -131,9 +131,14 @@ def format_markdown(rep: Dict[str, Any]) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Generate multi-corner post-PnR signoff summary report")
+    parser.add_argument(
+        "--metrics",
+        type=Path,
+        default=ROOT_DIR / "docs" / "evidence" / "rtl-v2-hardened-metrics.json",
+    )
     parser.add_argument("--md-out", type=Path)
     args = parser.parse_args()
-    rep = build_postpnr_signoff_report()
+    rep = build_postpnr_signoff_report(metrics_path=args.metrics)
     md = format_markdown(rep)
     if args.md_out:
         args.md_out.parent.mkdir(parents=True, exist_ok=True)

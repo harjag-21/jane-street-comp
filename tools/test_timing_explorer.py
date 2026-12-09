@@ -14,10 +14,17 @@ from tools.protocol_asm import (
     analyze_timing_bounds,
     assemble,
     bitrev8,
+    build_crc8_tx_program,
+    build_dual_selftest_spi_target_program,
     build_i2c_stretch_probe_program,
+    build_i2c_target_addr_program,
     build_i2c_write_byte_program,
     build_i2c_write_multibyte_program,
     build_jtag_idcode_program,
+    build_mitm_spi_injector_programs,
+    build_protocol_bridge_programs,
+    build_spi_2d_program,
+    build_spi_flash_target_program,
     build_spi_mode0_program,
     build_spi_multibyte_program,
     build_spi_program,
@@ -25,9 +32,11 @@ from tools.protocol_asm import (
     build_uart_tx_multibyte_program,
     build_uart_tx_program,
     check_timing_contract,
+    crc8_07,
     decode_jtag_idcode_events,
     insn,
     predict_dynamic_contract,
+    verify_program_safety,
 )
 from tools.timing_explorer import (
     IcarusSimTransport,
@@ -37,6 +46,7 @@ from tools.timing_explorer import (
     execute_replay,
     format_report_markdown,
     read_jsonl,
+    render_la_capture_markdown,
     replay_records,
     run_i2c_stretch_sweep,
     run_spi_boundary_exploration,
@@ -950,6 +960,143 @@ class TimingExplorerTests(unittest.TestCase):
         sig_rep = build_postpnr_signoff_report()
         self.assertTrue(sig_rep["zero_violations"])
         self.assertGreater(sig_rep["corners"]["nom_slow_1p08V_125C"]["fmax_r2r_mhz"], 90.0)
+
+    def test_v3_dual_lane_ber_la_guard_crc_and_fastbaud(self) -> None:
+        from tools.formal_invariants import run_formal_invariant_suite
+
+        # Static safety checks for v3 stateful/guard/CRC/dual programs
+        crc_prog = build_crc8_tx_program(2, half_cycles=2)
+        flash_prog = build_spi_flash_target_program(jedec_id=0xEF, status_reg=0x02)
+        i2c_tgt = build_i2c_target_addr_program(addr7=0x50)
+        selftest_tgt = build_dual_selftest_spi_target_program(resp_byte=0xAA, jitter_mask_bits=3)
+        mitm0, mitm1 = build_mitm_spi_injector_programs(ack_byte=0x5A)
+        br0, br1 = build_protocol_bridge_programs(bit_cycles=8, ack_byte=0x5A)
+        for prog, od in (
+            (crc_prog, ()),
+            (flash_prog, ()),
+            (i2c_tgt, (0, 1)),
+            (selftest_tgt, ()),
+            (mitm0, ()),
+            (mitm1, ()),
+            (br0, ()),
+            (br1, ()),
+        ):
+            self.assertEqual(verify_program_safety(prog, run_param=10, open_drain_pins=od)["verdict"], "SAFE_TO_RUN")
+
+        with IcarusSimTransport() as transport:
+            transport.reset(1)
+            client = ProtocolClient(transport)
+
+            # 1. PING_INFO(1) v3 telemetry + FAST_BAUD (div=13) + EXT_TRIG wakeup
+            p3 = client.ping_v3()
+            self.assertEqual((p3["version"], p3["lanes"], p3["tx_fifo_depth"]), (3, 2, 8))
+
+            transport.set_baud_sel(1)
+            transport.set_fast_baud(True)
+            p3_fast = client.ping_v3()
+            self.assertEqual((p3_fast["version"], p3_fast["lanes"], p3_fast["tx_fifo_depth"]), (3, 2, 8))
+            transport.set_fast_baud(False)
+            transport.set_baud_sel(0)
+
+            client.load_program([0xE62A, 0x9077, 0xA000])  # WAIT_EXT_TRIG; MARK 0x77; HALT 0
+            transport.set_ext_trig(0)
+            client.start_dual(launch_lane0=True, launch_lane1=False, param0=2000, param1=0)
+            st_wait = client.read_status()
+            self.assertEqual(st_wait["eng_state_name"], "ENG_RUN")
+            transport.set_ext_trig(1)
+            obs_ext = transport.wait_execution(500)
+            transport.set_ext_trig(0)
+            self.assertEqual((obs_ext.uo_out >> 3) & 0x3, 2)
+            st_ext = client.read_status()
+            self.assertEqual(st_ext["eng_state_name"], "ENG_HALTED")
+            ev_ext = client.pop_all_events()
+            self.assertEqual(st_ext["last_sample"], 1)
+            self.assertEqual(ev_ext[-1]["tag"], 0x77)
+
+            # 2. TX FIFO + CRC-8 residue == 0 and MOSI byte verification
+            transport.configure_target(0, delay_ns=23, spi_resp=0xAA)
+            client.clear_tx_fifo()
+            self.assertEqual(client.push_tx_fifo([0xA5, 0x3C]), 2)
+            client.cfg_crc_rx(rx_lsb=False, crc_mode=1, crc_on_rx=False, crc_poly=0x0007)
+            client.load_program(crc_prog)
+            r_crc = client.run_trial(2)
+            self.assertEqual(client.read_crc_rx()["crc_reg"], 0)
+            self.assertEqual(r_crc["sim_observations"]["spi_mosi_rx"], crc8_07([0xA5, 0x3C]))
+
+            # 3. SPI Flash target WAIT_EDGE_GUARD (valid 0x9F JEDEC ID vs premature CS glitch)
+            client.load_program(flash_prog)
+            transport.configure_target(20, delay_ns=2, spi_resp=0x9F, i2c_ack=1)
+            r_fl_ok = client.run_trial(20)
+            self.assertEqual(r_fl_ok["events"][-1]["tag"], 0x9F)
+            self.assertEqual(r_fl_ok["sim_observations"]["i2c_rx_byte"], 0xEF)
+            transport.configure_target(20, delay_ns=2, spi_resp=0x9F, i2c_ack=0)
+            r_fl_gl = client.run_trial(20)
+            self.assertEqual(r_fl_gl["events"][-1]["tag"], 0xEE)
+            self.assertFalse(r_fl_gl["sim_observations"]["i2c_seen"])
+
+            # 4. I2C target address-matching responder (ACK=0x5A vs NACK=0xFF, zero OD fault)
+            client.load_program(i2c_tgt)
+            transport.configure_target(22, delay_ns=6, spi_resp=(0x50 << 1), i2c_ack=1)
+            r_i2c_hit = client.run_trial(2)
+            self.assertFalse(r_i2c_hit["sim_observations"]["i2c_od_fault"])
+            self.assertEqual(r_i2c_hit["events"][-1]["tag"], 0x5A)
+            transport.configure_target(22, delay_ns=6, spi_resp=0x42, i2c_ack=1)
+            r_i2c_miss = client.run_trial(2)
+            self.assertEqual(r_i2c_miss["events"][-1]["tag"], 0xFF)
+
+            # 5. Dual-lane crossbar self-test 2D scan + autonomous BER bathtub scan
+            client.set_lane_cfg(active_lane=1, scan_dual_launch=True, lane0_mask=0x07, lane1_mask=0x08, loopback_mask=0x0F)
+            client.load_program(build_dual_selftest_spi_target_program(resp_byte=0xAA, jitter_mask_bits=0))
+            client.set_lane_cfg(active_lane=0, scan_dual_launch=True, lane0_mask=0x07, lane1_mask=0x08, loopback_mask=0x0F)
+            client.load_program(build_spi_mode0_program(0x55))
+            res2d = client.run_autonomous_2d_scan(
+                x_start=0, x_step=1, num_x=8, y_start=2, y_step=1, num_y=12, expected_val=0xAA
+            )
+            self.assertEqual((res2d["total_pass"], res2d["total_fail"]), (44, 52))
+
+            client.set_lane_cfg(active_lane=1, scan_dual_launch=True, lane0_mask=0x07, lane1_mask=0x08, loopback_mask=0x0F, lane1_scan_param=1)
+            client.load_program(selftest_tgt)
+            client.seed_crc(0xACE1)
+            client.set_lane_cfg(active_lane=0, scan_dual_launch=True, lane0_mask=0x07, lane1_mask=0x08, loopback_mask=0x0F, lane1_scan_param=1)
+            client.load_program(build_spi_mode0_program(0x55))
+            ber = client.run_ber_scan(param_start=3, param_step=1, num_steps=12, repeats=8, expected_val=0xAA)
+            self.assertEqual(ber["total_pass"] + ber["total_fail"], 96)
+            self.assertEqual(ber["points"][0]["passes"], 0)
+            self.assertEqual(ber["points"][-1]["passes"], 8)
+
+            # 6. Dual-lane MitM injector + SPI->UART bridge + 32-entry hardware LA capture
+            client.set_lane_cfg(active_lane=0, scan_dual_launch=False, la_en=False, lane0_mask=0x08, lane1_mask=0x70, loopback_mask=0x00)
+            client.load_program(mitm0)
+            client.set_lane_cfg(active_lane=1, lane0_mask=0x08, lane1_mask=0x70)
+            client.load_program(mitm1)
+            transport.configure_target(21, delay_ns=2, spi_resp=0xA5, i2c_ack=6)
+            client.start_dual(launch_lane0=True, launch_lane1=True, param0=2, param1=2)
+            obs_mitm = transport.wait_execution(10000)
+            self.assertEqual(obs_mitm.spi_mosi_rx, 0xA5)
+            self.assertEqual(obs_mitm.i2c_rx_byte, 0x5A)
+
+            client.set_lane_cfg(active_lane=0, lane0_mask=0x08, lane1_mask=0x10, loopback_mask=0x00)
+            client.load_program(br0)
+            client.set_lane_cfg(active_lane=1, lane0_mask=0x08, lane1_mask=0x10)
+            client.load_program(br1)
+            transport.configure_target(21, delay_ns=2, spi_resp=0xC3, i2c_ack=6)
+            client.start_dual(launch_lane0=True, launch_lane1=True, param0=0, param1=0)
+            obs_br = transport.wait_execution(10000)
+            self.assertEqual(obs_br.uart_mon_byte, 0xC3)
+
+            client.set_lane_cfg(active_lane=0, la_en=True, lane0_mask=0xFF, lane1_mask=0x00)
+            client.load_program(build_spi_mode0_program(0x55))
+            transport.configure_target(0, delay_ns=23, spi_resp=0xAA)
+            client.run_trial(2)
+            la = client.read_la_capture()
+            self.assertGreaterEqual(la["count"], 16)
+            la_md = render_la_capture_markdown(la)
+            self.assertIn("Hardware Logic-Analyzer", la_md)
+
+        # Confirm formal invariants report zero counterexamples across all 6 suites incl. WAIT_EDGE_GUARD
+        formal_rep = run_formal_invariant_suite()
+        self.assertTrue(formal_rep["all_passed"])
+        self.assertEqual(formal_rep["guard_abort_cases"], 64)
 
 
 if __name__ == "__main__":

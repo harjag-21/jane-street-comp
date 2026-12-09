@@ -1,6 +1,6 @@
-# Programmable Protocol Engine — v1/v2 Architecture
+# Programmable Protocol Engine — v1/v2/v3 Architecture
 
-**Status:** implemented in RTL (`src/protocol_sequencer.v`, `src/project.v`), assembled with `tools/protocol_asm.py`, verified in Icarus Verilog + Cocotb RTL and post-PnR gate-level simulation (`test/tb_v1_sequencer.v`, `test/tb_jtag_tap.v`, `test/test.py`), and signed off through full `80/80` IHP SG13CMOS5L hardening (`docs/evidence/rtl-v2-hardened-metrics.json`, `docs/COMPETITION_PLAN_AND_EVIDENCE.md`).
+**Status:** **v3.0 Flagship** implemented in RTL (`src/protocol_sequencer.v`, `src/project.v`), assembled with `tools/protocol_asm.py`, verified in Icarus Verilog + Cocotb RTL + differential ISA fuzzing + SymbiYosys BMC/k-induction SMT (`formal/protocol_sequencer.sby`, `formal/sequencer_formal_top.v`, `test/tb_v1_sequencer.v`, `test/tb_jtag_tap.v`, `test/test.py`), targeting IHP SG13CMOS5L `8×4` Tiny Tapeout hardening (building on the signed-off v2.0 `80/80` hardening baseline in `docs/evidence/rtl-v2-hardened-metrics.json`).
 
 ## Purpose
 
@@ -119,3 +119,23 @@ Five protocol demonstrations compile cleanly within the `64`-word `imem` store (
      - **Standard-mode (`i2c-100k`, `half_cycles = 250`):** `501` cycles/bit = **`99.800 kHz <= 100 kHz`** (`t_LOW = 5020 ns >= 4700 ns`, `t_HIGH = 5000 ns >= 4000 ns`, `t_HD;STA = 5000 ns`, `t_SU;STO = 5000 ns`) — passes **100%** of UM10204 Standard-mode limits.
      - **Pull-ups:** Both `uio[0]` (`SCL`) and `uio[1]` (`SDA`) operate strictly open-drain (`(oe & out) == 0`); physical boards require external pull-up resistors sized so `R_p * C_bus` stays within I2C rise-time limits (`<= 300 ns` at Fast-mode, `<= 1000 ns` at `100 kHz`, e.g. `~2.2 kOhm`–`4.7 kOhm` depending on board capacitance).
 5. **IEEE 1149.1 JTAG TAP `IDCODE` (`50` words <= `64`):** With zero RTL modifications, resets an independently written behavioral JTAG TAP (`test/jtag_tap_model.v`) from a dirty `PAUSE_DR`/`BYPASS` state via 5× `TMS=1` into `Test-Logic-Reset`, shifts 4-bit `IR=IDCODE (4'h1)`, reads the 32-bit `IDCODE` (`0x1A2B4D6F`) across 4 nested-loop `MARK_SAMPLE` events (`cycle_cnt = 321`), passes `check_timing_contract`, and exercises `TDO` delay sweeping via both `START` and the autonomous scan controller (`test/tb_jtag_tap.v`, `test_jtag_tap_idcode_read_contract_and_tdo_sweep`: `PASS`).
+
+
+## v3.0 Flagship Architecture Extensions (`exp/v3-flagship`)
+
+While remaining **100% binary- and protocol-compatible** with v2.0 (`11/11` v2.0 Cocotb tests, `OP_PING_INFO(0)`, UART opcodes `0x10..0x21`, and all v2.0 ISA encodings `0x0000..0xE3FF`, `0xE800..0xEFFF`), v3.0 upgrades the ASIC to a **dual-lane protocol verification laboratory**:
+
+1. **Dual-Lane Synchronized Sequencer & Wired-AND Crossbar (`Lane 0` + `Lane 1` in `src/project.v`):**
+   - Two full `protocol_sequencer` cores (`64×16` program RAM, `8`-byte TX FIFO, `8`-entry event FIFO, hardware CRC/LFSR engine each) share `uio[7:0]` via per-bit pin-ownership masks (`cfg_lane0_mask`, `cfg_lane1_mask`) and a selectable internal wired-AND crossbar (`cfg_loopback_mask` -> `virt_bus = uio_in & lane0_drive & lane1_drive`), enabling zero-external-hardware `2D` and `BER` self-tests.
+   - **1-Byte Inter-Lane Mailbox & Trigger Cross-Connect:** `MBOX_SEND_SAMPLE` / `MBOX_SEND_TX` / `MBOX_PEEK` / `MBOX_RECV_SAMPLE` / `MBOX_RECV_TX` / `TRIG_PEER` / `WAIT_PEER_TRIG` enable hardware SPI->UART protocol bridging, MitM timing-fault injection, and concurrent dual-protocol stimulus.
+2. **Hardware Statistical BER / Bathtub Scanner (`0x24 OP_CFG_BER_SCAN`, `0x25 OP_START_BER_SCAN`):**
+   - Executes `1..64` delay steps × `1..255` repeated hardware trials autonomously inside `scan2_grid[0:15]` (aliased as `64 × 8`-bit pass counters with 16-bit totals) without host UART intervention between trials. Paired with `Lane 1`'s hardware Galois LFSR jitter generator (`WAIT_LFSR`, seeded by `0xE610/0xE611` or `OP_CFG_CRC_RX`), sweeps full bathtub eye curves in one command.
+3. **32-Entry Hardware Logic Analyzer (`cfg_la_en`, aliased in `scan2_grid[0:15]`):**
+   - Records `{pin_state[7:0], delta_cycles[7:0]}` RLE edge transitions at full `50 MHz` resolution (`la_wptr`, `la_overflow` via `OP_SET_LANE_CFG(3)`).
+4. **v3.0 ISA, TX FIFO, CRC/LFSR, Guard & Transport Extensions:**
+   - **`CMP_EQ` (`0xE5xx`):** single-cycle compare `sample_reg_o == imm[7:0]` -> `last_sample_o`.
+   - **`WAIT_EDGE_GUARD` (`0xE7xx`):** waits on edge pin `imm[2:0]` polarity `imm[3]` while continuously guarding `uio_eff[imm[6:4]] == imm[7]` (immediately aborts cleanly on premature `CS_N` release or `STOP` glitches).
+   - **`EXT_SYS` (`0xE600..0xE62A`):** `LD_TX_FIFO` (`0xE600..0xE603`), `CRC_*` / `LFSR_STEP` / `WAIT_LFSR` (`0xE610..0xE61F`), `MBOX_*` / `TRIG_PEER` / `WAIT_PEER_TRIG` / `WAIT_EXT_TRIG` (`0xE620..0xE62A`). All unallocated `0xE4xx`, unused `0xE6xx`, and `0xFxxx` opcodes trap in 1 cycle to `ENG_FAULT` with `uio_oe_o <= 8'h00`.
+   - **Hardware Pins & Fast Transport:** `ui_in[3]` adds 2-FF synchronized `EXT_TRIG`; `ui_in[4]` (`FAST_BAUD`) scales UART dividers `104/217/434` -> `13/27/54` (`~3.85 Mbaud` max @ `50 MHz`); `OP_TX_FIFO` (`0x26`) and `OP_CFG_CRC_RX` (`0x27`, LSB-first RX, CRC-8/CRC-16/Parity polynomial & seed) configure per-lane assists; `OP_PING_INFO(1)` returns `[0x03, lanes=2, tx_fifo_depth=8, status_flags]`.
+5. **Unbounded SymbiYosys SMT Formal Proofs (`formal/protocol_sequencer.sby`):**
+   - Alongside `formal/formal_sequencer.v` (`4,096` OD + `4,577` illegal + `16` budget + `255` collision + `64` guard checks), unbounded BMC + k-induction (`smtbmc z3`) proves `event_count <= 8`, `tx_fifo_len <= 8`, `ENG_FAULT -> uio_oe == 0`, reset safety, `(* anyconst *)` program store write-protection during `ENG_RUN`, 1-cycle illegal-opcode containment, cycle-budget preemption, and open-drain `SHIFT_TX` electrical safety.

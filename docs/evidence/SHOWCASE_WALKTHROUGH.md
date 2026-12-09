@@ -31,3 +31,11 @@ Single automated run executing all pre-load checks, 1D/2D RTL scans, raw vs 2-FF
 | 37 | `raw_bypass` | `0x00` | 4 |
 | 37 | `per_pin_miso_sync` | `0x08` | 6 |
 | 37 | `global_all_pins_sync` | `0xff` | 6 |
+
+## 4. v3.0 Dual-Lane Crossbar, BER Bathtub & Stateful Extensions
+
+- **v3 Capabilities (`OP_PING_INFO(1)`):** `version=3`, `lanes=2`, `tx_fifo_depth=8`
+- **Dual-Lane Autonomous BER Bathtub (`12` steps × `16` repeats = `192` hardware trials):** `45` pass in `25608` cycles, counts = `[0, 0, 0, 0, 0, 0, 0, 1, 4, 8, 16, 16]`
+- **SPI->UART Hardware Bridge (Lane 0 -> Mailbox -> Lane 1):** decoded `uart_tx` byte = `0xc3`
+- **32-Entry Hardware Logic Analyzer (`cfg_la_en=1`):** `26 / 32` pin transitions captured cleanly
+- **TX FIFO + Hardware CRC-8 Residue + `WAIT_EDGE_GUARD`:** TX CRC-8 residue = `0`, Flash JEDEC `0x9F` tag = `0x9f`, premature `CS_N` glitch abort = `0xee`

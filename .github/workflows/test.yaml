@@ -146,6 +146,16 @@ jobs:
           python tools/timing_explorer.py run-example --sim --example ps2 --param 2 > ci_artifacts/ps2_example.json
           python tools/timing_explorer.py run-example --sim --example onewire --param 2 > ci_artifacts/onewire_example.json
           python tools/timing_explorer.py run-example --sim --example uart-rx > ci_artifacts/uart_rx_example.json
+          python tools/timing_explorer.py run-example --sim --example crc8-tx > ci_artifacts/crc8_tx_example.json
+          python tools/timing_explorer.py run-example --sim --example spi-flash-target --param 20 --i2c-ack 1 > ci_artifacts/spi_flash_target.json
+          python tools/timing_explorer.py run-example --sim --example i2c-target-addr --i2c-ack 1 > ci_artifacts/i2c_target_addr.json
+          python tools/timing_explorer.py ber-scan --sim --selftest --start 0 --step 1 --steps 12 --repeats 8 > ci_artifacts/ber_scan_selftest.json
+          python tools/timing_explorer.py la-capture --sim --example spi-multibyte > ci_artifacts/la_capture.json
+          python tools/timing_explorer.py dual-demo --sim --mode selftest-2d > ci_artifacts/dual_selftest_2d.json
+          python tools/timing_explorer.py dual-demo --sim --mode selftest-ber > ci_artifacts/dual_selftest_ber.json
+          python tools/timing_explorer.py dual-demo --sim --mode mitm > ci_artifacts/dual_mitm.json
+          python tools/timing_explorer.py dual-demo --sim --mode bridge > ci_artifacts/dual_bridge.json
+          python tools/timing_explorer.py dual-demo --sim --mode concurrent > ci_artifacts/dual_concurrent.json
           python tools/timing_explorer.py disassemble --example swd > ci_artifacts/swd_disasm.md
           python tools/timing_explorer.py waveform --example onewire --param 2 > ci_artifacts/onewire_waveform.md
           python tools/timing_explorer.py scan --sim --delay-ns 37 --start 0 --step 1 --steps 16 --expect 0xAA > ci_artifacts/scan_cli.json
@@ -162,3 +172,41 @@ jobs:
             ci_artifacts/*.md
             ci_artifacts/*.json
             ci_artifacts/*.jsonl
+
+  formal_smt:
+    name: SymbiYosys Unbounded SMT Formal Proofs (BMC + k-Induction)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v6
+
+      - name: Install OSS CAD Suite (Yosys + SymbiYosys + Z3)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          URL=$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" \
+            https://api.github.com/repos/YosysHQ/oss-cad-suite-build/releases/latest | \
+            python3 -c 'import json,sys; data=json.load(sys.stdin); print(next(a["browser_download_url"] for a in data["assets"] if "linux-x64" in a["name"] and a["name"].endswith(".tgz")))')
+          curl -fsSL "$URL" -o /tmp/oss-cad-suite.tgz
+          tar -xzf /tmp/oss-cad-suite.tgz -C /tmp
+          echo "/tmp/oss-cad-suite/bin" >> "$GITHUB_PATH"
+
+      - name: Run SymbiYosys BMC + prove (k-induction)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ci_artifacts
+          sby -f formal/protocol_sequencer.sby 2>&1 | tee ci_artifacts/formal_sby.log
+          grep -q "DONE (PASS, rc=0)" ci_artifacts/formal_sby.log
+
+      - name: Upload SymbiYosys logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: formal-smt-logs
+          path: |
+            ci_artifacts/formal_sby.log
+            formal/protocol_sequencer_bmc/logfile.txt
+            formal/protocol_sequencer_prove/logfile.txt

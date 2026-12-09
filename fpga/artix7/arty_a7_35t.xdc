@@ -1,9 +1,10 @@
 ## Digilent Arty A7-35T / A7-100T Pin Constraints for Timing Boundary Explorer
 ## Switch `sw_baud_sel[1:0] = 2'b11` selects 115200 baud @ 50 MHz (`div=434`).
 
-## 100 MHz System Clock -> internal /2 divider creates 50 MHz core clock
+## 100 MHz System Clock -> internal /2 divider creates 50 MHz core clock (BUFG under XILINX_SYNTH)
 set_property -dict { PACKAGE_PIN E3    IOSTANDARD LVCMOS33 } [get_ports { clk_100mhz }];
 create_clock -add -name sys_clk_pin -period 10.00 -waveform {0 5} [get_ports { clk_100mhz }];
+create_generated_clock -name core_clk_50m -source [get_ports { clk_100mhz }] -divide_by 2 [get_pins u_clk50_bufg/O];
 
 ## Reset (CPU_RESET button is active-low)
 set_property -dict { PACKAGE_PIN C2    IOSTANDARD LVCMOS33 } [get_ports { rst_btn_n }];
@@ -13,8 +14,12 @@ set_property -dict { PACKAGE_PIN A9    IOSTANDARD LVCMOS33 } [get_ports { uart_r
 set_property -dict { PACKAGE_PIN D10   IOSTANDARD LVCMOS33 } [get_ports { uart_tx }];
 
 ## Slide Switches SW[1:0] -> baud rate selector (set 2'b11 for 115200 @ 50 MHz)
+## Slide Switch SW[2] -> sw_fast_baud (high baud rates: 921600 / 1.85M / 3.85M @ 50 MHz)
+## Push Button BTN[0] -> ext_trig (hardware external trigger input on ui_in[3])
 set_property -dict { PACKAGE_PIN A8    IOSTANDARD LVCMOS33 } [get_ports { sw_baud_sel[0] }];
 set_property -dict { PACKAGE_PIN C11   IOSTANDARD LVCMOS33 } [get_ports { sw_baud_sel[1] }];
+set_property -dict { PACKAGE_PIN M8    IOSTANDARD LVCMOS33 } [get_ports { sw_fast_baud }];
+set_property -dict { PACKAGE_PIN D9    IOSTANDARD LVCMOS33 } [get_ports { ext_trig }];
 
 ## Status LEDs (`uo_out[7:1]`): LD0=trial_active, LD1=prog_valid, LD2..3=eng_state,
 ## LD4=event_overflow, LD5=scan_active, LD6=scan_done (LD0..LD3 onboard + RGB/JA spare)

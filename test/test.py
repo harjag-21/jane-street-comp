@@ -15,6 +15,8 @@ if ROOT_DIR not in sys.path:
 from tools.protocol_asm import (
     PROG_DEPTH,
     UART_OP_BEGIN_LOAD,
+    UART_OP_CFG_BER_SCAN,
+    UART_OP_CFG_CRC_RX,
     UART_OP_CFG_SCAN,
     UART_OP_CFG_SCAN_2D,
     UART_OP_COMMIT_LOAD,
@@ -28,19 +30,27 @@ from tools.protocol_asm import (
     UART_OP_READ_SCAN_STATUS,
     UART_OP_READ_STATUS,
     UART_OP_SET_CTRL,
+    UART_OP_SET_LANE_CFG,
     UART_OP_START,
+    UART_OP_START_BER_SCAN,
+    UART_OP_START_DUAL,
     UART_OP_START_SCAN,
     UART_OP_START_SCAN_2D,
+    UART_OP_TX_FIFO,
     UART_OP_WRITE_WORD,
     assemble,
     bitrev8,
+    build_crc8_tx_program,
+    build_dual_selftest_spi_target_program,
     build_i2c_write_byte_program,
     build_i2c_write_multibyte_program,
     build_spi_2d_program,
+    build_spi_flash_target_program,
     build_spi_mode0_program,
     build_spi_multibyte_program,
     build_spi_program,
     build_spi_target_responder_program,
+    build_protocol_bridge_programs,
     build_uart_tx_multibyte_program,
     build_uart_tx_program,
     crc8_07,
@@ -1275,6 +1285,280 @@ async def test_v2_sync_budget_capture_and_2d_scan(dut):
         raise AssertionError("Follow-up 1D scan did not complete")
     f2 = await send_cmd(dut, UART_OP_READ_SCAN_FAIL, req_id=219, arg0=2)
     assert f2[2] == 0 and (f2[3] & 0x0F) == 0, f"stale first_fail_x_idx leaked into 1D scan: 0x{f2[3]:02x}"
+
+
+@cocotb.test()
+async def test_v3_dual_lane_crossbar_selftest_and_2d_scan(dut):
+    """Verify v3 telemetry, internal wired-AND crossbar loopback, and zero-external-target 2D self-test."""
+    cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
+    await reset_dut(dut)
+
+    p3 = await send_cmd(dut, UART_OP_PING_INFO, req_id=1, arg0=1)
+    assert p3[2] == 0 and p3[3:6] == [3, 2, 8], f"unexpected v3 PING_INFO(1): {p3}"
+
+    # Configure Lane 1 as internal wired-AND SPI target on uio[3] (MISO)
+    assert (await send_cmd(dut, UART_OP_SET_LANE_CFG, req_id=2, arg0=0, arg1=0x03, arg2=0x07, arg3=0x08))[2] == 0
+    assert (await send_cmd(dut, UART_OP_SET_LANE_CFG, req_id=3, arg0=1, arg1=0x0F, arg2=0x00, arg3=0x00))[2] == 0
+    tgt_prog = build_dual_selftest_spi_target_program(resp_byte=0xAA, jitter_mask_bits=0, edge_timeout=30)
+    assert (await load_program(dut, tgt_prog))[2] == 0
+
+    # Configure Lane 0 as SPI master on uio[2:0] and enable dual-launch 2D scan with external uio_in=0xFF
+    assert (await send_cmd(dut, UART_OP_SET_LANE_CFG, req_id=4, arg0=0, arg1=0x02, arg2=0x07, arg3=0x08))[2] == 0
+    assert (await load_program(dut, build_spi_mode0_program(0x55)))[2] == 0
+    dut.uio_in.value = 0xFF
+
+    # Run compact 4x8 self-test 2D scan (X in 2..5, Y in 5..12) -> Y >= X + 5 diagonal
+    assert (await send_cmd(dut, UART_OP_CFG_SCAN, req_id=5, arg0=5, arg1=1, arg2=8, arg3=0xAA))[2] == 0
+    assert (await send_cmd(dut, UART_OP_CFG_SCAN_2D, req_id=6, arg0=2, arg1=1, arg2=4, arg3=0))[2] == 0
+    assert (await send_cmd(dut, UART_OP_START_SCAN_2D, req_id=7, arg0=0))[2] == 0
+
+    for _ in range(300):
+        await ClockCycles(dut.clk, 50)
+        if ((int(dut.uo_out.value) >> 6) & 0x3) == 0x2:
+            break
+    else:
+        raise AssertionError("Dual-lane self-test 2D scan did not complete")
+
+    sp = await send_cmd(dut, UART_OP_READ_SCAN_2D, req_id=8, arg0=0xFF)
+    sf = await send_cmd(dut, UART_OP_READ_SCAN_2D, req_id=9, arg0=0xFE)
+    total_pass = sp[4] | (sp[5] << 8)
+    total_fail = sf[3] | (sf[4] << 8)
+    assert (total_pass, total_fail) == (18, 14), f"unexpected 4x8 self-test pass/fail: {(total_pass, total_fail)}"
+
+    cols = []
+    for xi in range(4):
+        cr = await send_cmd(dut, UART_OP_READ_SCAN_2D, req_id=10 + xi, arg0=xi)
+        assert cr[2] == 0
+        cols.append(cr[3])
+    assert cols == [0xFC, 0xF8, 0xF0, 0xE0], f"unexpected diagonal 2D self-test columns: {[hex(c) for c in cols]}"
+
+
+@cocotb.test()
+async def test_v3_hardware_ber_bathtub_scan_and_lfsr(dut):
+    """Verify autonomous hardware BER / Bathtub scan using LFSR-jittered Lane 1 self-test target."""
+    cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
+    await reset_dut(dut)
+
+    # Load LFSR-jittered target (0..7 cycle delay spread) onto Lane 1 and seed LFSR to 0xACE1
+    assert (await send_cmd(dut, UART_OP_SET_LANE_CFG, req_id=20, arg0=0, arg1=0x03, arg2=0x07, arg3=0x08))[2] == 0
+    assert (await send_cmd(dut, UART_OP_SET_LANE_CFG, req_id=21, arg0=1, arg1=0x0F, arg2=1, arg3=0))[2] == 0
+    tgt_prog = build_dual_selftest_spi_target_program(resp_byte=0xAA, jitter_mask_bits=3, edge_timeout=30)
+    assert (await load_program(dut, tgt_prog))[2] == 0
+    assert (await send_cmd(dut, UART_OP_CFG_CRC_RX, req_id=22, arg0=1, arg1=0xE1, arg2=0xAC, arg3=0))[2] == 0
+
+    # Load SPI master onto Lane 0 and configure 12-step x 8-repeat autonomous BER scan
+    assert (await send_cmd(dut, UART_OP_SET_LANE_CFG, req_id=23, arg0=0, arg1=0x02, arg2=0x07, arg3=0x08))[2] == 0
+    assert (await load_program(dut, build_spi_mode0_program(0x55)))[2] == 0
+    dut.uio_in.value = 0xFF
+
+    assert (await send_cmd(dut, UART_OP_CFG_SCAN, req_id=24, arg0=3, arg1=1, arg2=12, arg3=0xAA))[2] == 0
+    assert (await send_cmd(dut, UART_OP_CFG_BER_SCAN, req_id=25, arg0=8, arg1=12, arg2=0, arg3=0xAA))[2] == 0
+    assert (await send_cmd(dut, UART_OP_START_BER_SCAN, req_id=26))[2] == 0
+
+    for _ in range(400):
+        await ClockCycles(dut.clk, 80)
+        if ((int(dut.uo_out.value) >> 6) & 0x3) == 0x2:
+            break
+    else:
+        raise AssertionError("Autonomous BER bathtub scan did not complete")
+
+    sp = await send_cmd(dut, UART_OP_READ_SCAN_2D, req_id=27, arg0=0xFF)
+    sf = await send_cmd(dut, UART_OP_READ_SCAN_2D, req_id=28, arg0=0xFE)
+    total_pass = sp[4] | (sp[5] << 8)
+    total_fail = sf[3] | (sf[4] << 8)
+    assert total_pass + total_fail == 96, f"BER total trials mismatch: {(total_pass, total_fail)}"
+
+    counts = []
+    for r in range(3):
+        row = await send_cmd(dut, UART_OP_READ_SCAN_2D, req_id=30 + r, arg0=r)
+        assert row[2] == 0
+        counts.extend(row[3:7])
+    assert len(counts) == 12 and sum(counts) == total_pass
+    assert counts[0] == 0 and counts[-1] == 8, f"unexpected BER bathtub endpoints: {counts}"
+    assert any(0 < c < 8 for c in counts), f"expected probabilistic bathtub transition region, got {counts}"
+
+
+@cocotb.test()
+async def test_v3_mitm_mailbox_bridge_and_la_capture(dut):
+    """Verify dual-lane inter-core mailbox SPI->UART bridge and 32-entry hardware LA capture."""
+    cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
+    await reset_dut(dut)
+
+    # 1. Dual-lane SPI -> mailbox -> UART TX hardware protocol bridge (Lane 0 -> Lane 1 -> uio[4])
+    l0_prog, l1_prog = build_protocol_bridge_programs(bit_cycles=8, ack_byte=0x5A, uart_tx_pin=4)
+    assert (await send_cmd(dut, UART_OP_SET_LANE_CFG, req_id=40, arg0=0, arg1=0x00, arg2=0x08, arg3=0x10))[2] == 0
+    assert (await send_cmd(dut, UART_OP_SET_LANE_CFG, req_id=41, arg0=1, arg1=0x00, arg2=0x00, arg3=0x00))[2] == 0
+    assert (await load_program(dut, l0_prog))[2] == 0
+    assert (await send_cmd(dut, UART_OP_SET_LANE_CFG, req_id=42, arg0=0, arg1=0x01, arg2=0x08, arg3=0x10))[2] == 0
+    assert (await load_program(dut, l1_prog))[2] == 0
+
+    dut.uio_in.value = 0xFF  # CS_N=1 idle, SCLK idle before start
+    assert (await send_cmd(dut, UART_OP_START_DUAL, req_id=43, arg0=0x03, arg1=0, arg2=0, arg3=0))[2] == 0
+    await ClockCycles(dut.clk, 4)
+
+    uart_mon = cocotb.start_soon(uart_read_byte(dut, dut.uio_out, bit=4))
+
+    async def spi_host_send(tx_byte):
+        # CS_N=0 (bit0=0), SCLK=0 (bit1=0)
+        for bit_idx in range(7, -1, -1):
+            mosi = (tx_byte >> bit_idx) & 1
+            val = 0xF8 | (mosi << 2)  # CS=0, SCLK=0, MOSI=mosi, rest=1
+            dut.uio_in.value = val
+            await ClockCycles(dut.clk, 6)
+            dut.uio_in.value = val | 0x02  # SCLK=1 rising edge
+            await ClockCycles(dut.clk, 6)
+        dut.uio_in.value = 0xFD  # CS=1, SCLK=0
+
+    await spi_host_send(0xC3)
+    bridged_byte = await uart_mon
+    assert bridged_byte == 0xC3, f"SPI->UART bridge forwarded wrong byte: 0x{bridged_byte:02x}"
+
+    await ClockCycles(dut.clk, 40)
+    assert (await send_cmd(dut, UART_OP_SET_LANE_CFG, req_id=44, arg0=0, arg1=0x00, arg2=0x08, arg3=0x10))[2] == 0
+    st0 = await send_cmd(dut, UART_OP_READ_STATUS, req_id=45)
+    assert st0[2] == 0 and st0[5] == 0xC3, f"Lane 0 bridge status mismatch: {st0}"
+
+    # 2. 32-entry hardware Logic Analyzer capture during SPI trial
+    assert (await send_cmd(dut, UART_OP_SET_LANE_CFG, req_id=46, arg0=0, arg1=0x04, arg2=0xFF, arg3=0x00))[2] == 0
+    assert (await load_program(dut, build_spi_mode0_program(0x55)))[2] == 0
+    dut.uio_in.value = 0xFF
+    assert (await send_cmd(dut, UART_OP_START, req_id=47, arg0=2, arg1=0, arg2=0, arg3=0))[2] == 0
+    assert (await wait_halted_or_fault(dut)) == 2
+
+    lcfg3 = await send_cmd(dut, UART_OP_SET_LANE_CFG, req_id=48, arg0=3)
+    la_count = lcfg3[3] & 0x3F
+    assert la_count >= 8, f"expected >= 8 LA transitions during SPI transfer, got {la_count}"
+    la_w0 = await send_cmd(dut, UART_OP_READ_SCAN_2D, req_id=49, arg0=0)
+    assert la_w0[2] == 0 and (la_w0[3] | la_w0[4] | la_w0[5] | la_w0[6]) != 0
+
+
+@cocotb.test()
+async def test_v3_stateful_target_guard_crc_txfifo_and_fastbaud(dut):
+    """Verify TX FIFO, hardware CRC-8, WAIT_EDGE_GUARD CS-glitch safety, EXT_TRIG, and FAST_BAUD."""
+    cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
+    await reset_dut(dut)
+
+    # 1. TX FIFO + Hardware CRC-8 transmit + self-check residue == 0
+    assert (await send_cmd(dut, UART_OP_SET_LANE_CFG, req_id=60, arg0=0, arg1=0x00, arg2=0xFF, arg3=0x00))[2] == 0
+    assert (await send_cmd(dut, UART_OP_TX_FIFO, req_id=61, arg0=0))[2] == 0
+    assert (await send_cmd(dut, UART_OP_TX_FIFO, req_id=62, arg0=2, arg1=0xA5, arg2=0x3C, arg3=0))[2] == 0
+    assert (await send_cmd(dut, UART_OP_CFG_CRC_RX, req_id=63, arg0=0, arg1=0x02, arg2=0x07, arg3=0x00))[2] == 0
+    assert (await load_program(dut, build_crc8_tx_program(2, half_cycles=2)))[2] == 0
+
+    mosi_bytes = []
+
+    async def spi_mosi_sniffer():
+        for _ in range(3):
+            b = 0
+            for _ in range(8):
+                await wait_rising_bit(dut.uio_out, bit=1)
+                b = ((b << 1) | ((int(dut.uio_out.value) >> 2) & 1)) & 0xFF
+            mosi_bytes.append(b)
+
+    sniffer = cocotb.start_soon(spi_mosi_sniffer())
+    assert (await send_cmd(dut, UART_OP_START, req_id=64, arg0=2, arg1=0, arg2=0, arg3=0))[2] == 0
+    assert (await wait_halted_or_fault(dut)) == 2
+    await sniffer
+    exp_crc = crc8_07([0xA5, 0x3C])
+    assert mosi_bytes == [0xA5, 0x3C, exp_crc], f"unexpected CRC8 TX SPI bytes: {[hex(x) for x in mosi_bytes]}"
+    crc_rd = await send_cmd(dut, UART_OP_CFG_CRC_RX, req_id=65, arg0=2)
+    assert crc_rd[4] == 0 and crc_rd[5] == 0, f"expected zero CRC residue after payload+CRC8 TX, got {crc_rd}"
+
+    # 2. WAIT_EDGE_GUARD + CMP_EQ SPI Flash JEDEC target (valid 0x9F vs CS-glitch abort)
+    flash_prog = build_spi_flash_target_program(jedec_id=0xEF, status_reg=0x02)
+    assert (await load_program(dut, flash_prog))[2] == 0
+
+    async def run_flash_host(abort_early=False):
+        dut.uio_in.value = 0xFF
+        assert (await send_cmd(dut, UART_OP_START, req_id=66 + (1 if abort_early else 0), arg0=120, arg1=0, arg2=0, arg3=0))[2] == 0
+        await ClockCycles(dut.clk, 6)
+        miso_byte = 0
+        cmd = 0x9F
+        for idx in range(7, -1, -1):
+            mosi = (cmd >> idx) & 1
+            dut.uio_in.value = 0xF8 | (mosi << 2)  # CS=0, SCLK=0
+            await ClockCycles(dut.clk, 8)
+            dut.uio_in.value = 0xFA | (mosi << 2)  # CS=0, SCLK=1
+            await ClockCycles(dut.clk, 8)
+            if abort_early and idx == 5:
+                dut.uio_in.value = 0xFD  # premature CS=1 glitch during command byte!
+                await ClockCycles(dut.clk, 8)
+                return None
+        for _ in range(8):
+            dut.uio_in.value = 0xF8
+            await ClockCycles(dut.clk, 8)
+            miso_byte = ((miso_byte << 1) | ((int(dut.uio_out.value) >> 3) & 1)) & 0xFF
+            dut.uio_in.value = 0xFA
+            await ClockCycles(dut.clk, 8)
+        dut.uio_in.value = 0xFD
+        return miso_byte
+
+    jedec = await run_flash_host(abort_early=False)
+    assert (await wait_halted_or_fault(dut)) == 2
+    assert jedec == 0xEF, f"expected SPI Flash JEDEC ID 0xEF, got 0x{jedec:02x}"
+    ev_ok = await send_cmd(dut, UART_OP_POP_EVENT, req_id=68)
+    assert ev_ok[4] == 0x9F, f"expected JEDEC MARK 0x9F, got {ev_ok}"
+
+    await run_flash_host(abort_early=True)
+    assert (await wait_halted_or_fault(dut)) == 2
+    assert int(dut.uio_oe.value) == 0, "CS glitch abort must release uio_oe cleanly"
+    ev_gl = await send_cmd(dut, UART_OP_POP_EVENT, req_id=69)
+    assert ev_gl[4] == 0xEE, f"expected CS glitch guard tag 0xEE, got {ev_gl}"
+
+    # 3. EXT_TRIG (ui_in[3]) hardware pin wakeup
+    ext_prog = [0xE62A, 0x9077, 0xA000]  # WAIT_EXT_TRIG; MARK 0x77; HALT 0
+    assert (await load_program(dut, ext_prog))[2] == 0
+    dut.ui_in.value = 0x01  # ext_trig=0
+    assert (await send_cmd(dut, UART_OP_START, req_id=70, arg0=200, arg1=0, arg2=0, arg3=0))[2] == 0
+    await ClockCycles(dut.clk, 20)
+    assert ((int(dut.uo_out.value) >> 3) & 0x3) == 1, "expected engine to stay running waiting on EXT_TRIG=0"
+    dut.ui_in.value = 0x09  # pulse ui_in[3]=1 (keeping UART RX bit 0 idle high)
+    await ClockCycles(dut.clk, 5)
+    dut.ui_in.value = 0x01
+    assert (await wait_halted_or_fault(dut)) == 2
+    st_ext = await send_cmd(dut, UART_OP_READ_STATUS, req_id=71)
+    ev_ext = await send_cmd(dut, UART_OP_POP_EVENT, req_id=72)
+    assert (st_ext[6] >> 7) & 1 == 1 and ev_ext[4] == 0x77, f"EXT_TRIG mismatch: st={st_ext} ev={ev_ext}"
+
+    # 4. FAST_BAUD (ui_in[4]=1, ui_in[2:1]=2'b01 -> div=13 clks/bit)
+    fast_div = 13
+    fast_base = 0x12  # fast_baud=1 (bit4), baud_sel=01 (bits2:1), ext_trig=0
+
+    async def fast_send_byte(b):
+        dut.ui_in.value = fast_base | 0
+        await ClockCycles(dut.clk, fast_div)
+        for bi in range(8):
+            dut.ui_in.value = fast_base | ((b >> bi) & 1)
+            await ClockCycles(dut.clk, fast_div)
+        dut.ui_in.value = fast_base | 1
+        await ClockCycles(dut.clk, fast_div)
+
+    async def fast_read_byte():
+        await wait_falling_bit(dut.uo_out, bit=0)
+        await ClockCycles(dut.clk, fast_div + fast_div // 2)
+        v = 0
+        for bi in range(8):
+            v |= ((int(dut.uo_out.value) >> 0) & 1) << bi
+            await ClockCycles(dut.clk, fast_div)
+        return v
+
+    req = make_uart_request(UART_OP_PING_INFO, 72, 1, 0, 0, 0)
+    fast_resp = []
+
+    async def fast_collect():
+        for _ in range(8):
+            fast_resp.append(await fast_read_byte())
+
+    dut.ui_in.value = fast_base | 1
+    await ClockCycles(dut.clk, 4)
+    rc = cocotb.start_soon(fast_collect())
+    for byte in req:
+        await fast_send_byte(byte)
+    await rc
+    assert fast_resp[0] == 0x5A and fast_resp[7] == crc8_07(fast_resp[:7])
+    assert fast_resp[1] == 72 and fast_resp[2] == 0 and fast_resp[3:6] == [3, 2, 8], f"FAST_BAUD ping failed: {fast_resp}"
+    dut.ui_in.value = 0x01
+
 
 
 
