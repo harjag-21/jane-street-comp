@@ -63,6 +63,7 @@ def build_postpnr_signoff_report(
         "power_grid_vio": int(m["design__power_grid_violation__count"]),
     }
     return {
+        "metrics_source": metrics_path.name,
         "clock_period_ns": CLOCK_PERIOD_NS,
         "target_freq_mhz": round(1000.0 / CLOCK_PERIOD_NS, 2),
         "corners": corners,
@@ -78,18 +79,18 @@ def build_postpnr_signoff_report(
         },
         "area_and_cells": {
             "core_util_pct": round(float(m["design__instance__utilization"]) * 100.0, 4),
-            "stdcell_area_um2": int(m["design__instance__area__stdcell"]),
-            "core_area_um2": int(m["design__instance__area"]),
-            "wirelength_um": int(m["route__wirelength"]),
+            "stdcell_area_um2": int(round(float(m["design__instance__area__stdcell"]))),
+            "core_area_um2": int(round(float(m["design__instance__area"]))),
+            "wirelength_um": int(round(float(m["route__wirelength"]))),
             "total_stdcells": int(m["design__instance__count__stdcell"]),
-            "sequential_cells": int(m["design__instance__count__class:sequential_cell"]),
-            "combinational_cells": int(m["design__instance__count__class:multi_input_combinational_cell"]),
-            "clock_buffers_inverters": int(m["design__instance__count__class:clock_buffer"])
-            + int(m["design__instance__count__class:clock_inverter"]),
-            "timing_repair_buffers": int(m["design__instance__count__class:timing_repair_buffer"]),
-            "general_buffers_inverters": int(m["design__instance__count__class:buffer"])
-            + int(m["design__instance__count__class:inverter"]),
-            "antenna_cells": int(m["design__instance__count__class:antenna_cell"]),
+            "sequential_cells": int(m.get("design__instance__count__class:sequential_cell", 0)),
+            "combinational_cells": int(m.get("design__instance__count__class:multi_input_combinational_cell", 0)),
+            "clock_buffers_inverters": int(m.get("design__instance__count__class:clock_buffer", 0))
+            + int(m.get("design__instance__count__class:clock_inverter", 0)),
+            "timing_repair_buffers": int(m.get("design__instance__count__class:timing_repair_buffer", 0)),
+            "general_buffers_inverters": int(m.get("design__instance__count__class:buffer", 0))
+            + int(m.get("design__instance__count__class:inverter", 0)),
+            "antenna_cells": int(m.get("design__instance__count__class:antenna_cell", 0)),
         },
         "violations": vio_checks,
         "zero_violations": all(v == 0 for v in vio_checks.values()),
@@ -100,10 +101,11 @@ def format_markdown(rep: Dict[str, Any]) -> str:
     p = rep["power_mw"]
     ir = rep["ir_drop_mv"]
     ac = rep["area_and_cells"]
+    src = rep.get("metrics_source", "rtl-v2-hardened-metrics.json")
     lines = [
         "# Post-PnR Multi-Corner Timing, Power & Physical Signoff Report (`ihp-sg13cmos5l`)",
         "",
-        "Derived directly from final OpenROAD RCX + `OpenROAD.STAPostPNR` + Magic DRC + Netgen LVS signoff metrics (`docs/evidence/rtl-v2-hardened-metrics.json`, `20.0 ns` / `50.00 MHz` target clock).",
+        f"Derived directly from final OpenROAD RCX + `OpenROAD.STAPostPNR` + Magic DRC + Netgen LVS signoff metrics (`docs/evidence/{src}`, `20.0 ns` / `50.00 MHz` target clock).",
         "",
         "## 1. Multi-Corner Timing & `f_max` Closure",
         "",
