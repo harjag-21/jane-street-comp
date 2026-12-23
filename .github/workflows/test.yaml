@@ -187,8 +187,8 @@ jobs:
         run: |
           set -euo pipefail
           URL=$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" \
-            https://api.github.com/repos/YosysHQ/oss-cad-suite-build/releases/latest | \
-            python3 -c 'import json,sys; data=json.load(sys.stdin); print(next(a["browser_download_url"] for a in data["assets"] if "linux-x64" in a["name"] and a["name"].endswith(".tgz")))')
+            "https://api.github.com/repos/YosysHQ/oss-cad-suite-build/releases?per_page=5" | \
+            python3 -c 'import json,sys; rels=json.load(sys.stdin); print(next(a["browser_download_url"] for r in rels for a in r.get("assets",[]) if "linux-x64" in a["name"] and a["name"].endswith(".tgz")))')
           curl -fsSL "$URL" -o /tmp/oss-cad-suite.tgz
           tar -xzf /tmp/oss-cad-suite.tgz -C /tmp
           echo "/tmp/oss-cad-suite/bin" >> "$GITHUB_PATH"
