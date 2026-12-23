@@ -1296,7 +1296,7 @@ module tt_um_harjag_21_timing_explorer #(
                   resp_d0              <= {5'd0, req_arg1[2:0]};
                   resp_d1              <= req_arg2;
                   resp_d2              <= req_arg3;
-                  resp_d3              <= {prog_valid_1, prog_valid_0, eng_state_1, eng_state_0};
+                  resp_d3              <= {2'b00, prog_valid_1, prog_valid_0, eng_state_1, eng_state_0};
                 end
               end else if (req_arg0 == 8'd1) begin
                 if ((eng_state_0 == ENG_RUN) || (eng_state_1 == ENG_RUN) || scan_active) begin
@@ -1321,7 +1321,7 @@ module tt_um_harjag_21_timing_explorer #(
                 resp_d0    <= {la_overflow, cfg_la_en, la_wptr};
                 resp_d1    <= lane1_scan_param[7:0];
                 resp_d2    <= {4'd0, lane1_scan_param[11:8]};
-                resp_d3    <= {prog_valid_1, prog_valid_0, eng_state_1, eng_state_0};
+                resp_d3    <= {2'b00, prog_valid_1, prog_valid_0, eng_state_1, eng_state_0};
               end else begin
                 cmd_status <= ST_BAD_ARG;
               end
