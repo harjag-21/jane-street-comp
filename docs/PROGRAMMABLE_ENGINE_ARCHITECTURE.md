@@ -8,7 +8,7 @@ The fixed UART-to-SPI path (`master` / `67f63ab`) established a clean Tiny Tapeo
 
 ## Implemented architecture
 
-One deterministic, single-issue microsequencer (`protocol_sequencer` in `src/protocol_sequencer.v`) owns eight bidirectional protocol pins (`uio[7:0]`) and executes one instruction per core clock cycle except during `WAIT` / `WAIT_PARAM` / `WAIT_PARAM2` / `WAIT_EDGE` holds, paired with a top-level UART command/loader and autonomous 1D/2D scan controller in `src/project.v`. It intentionally omits instruction caches, speculative pipelines, privilege levels, and concurrent engines.
+Two deterministic, single-issue microsequencers (`Lane 0` + `Lane 1`, instances of `protocol_sequencer` in `src/protocol_sequencer.v`) share eight bidirectional protocol pins (`uio[7:0]`) via per-bit ownership masks (`cfg_lane0_mask`, `cfg_lane1_mask`), a selectable internal wired-AND crossbar (`cfg_loopback_mask`), and a registered 1-byte inter-lane mailbox with peer triggers. Each core executes one instruction per core clock cycle except during `WAIT` / `WAIT_PARAM` / `WAIT_PARAM2` / `WAIT_EDGE` / `WAIT_EDGE_GUARD` holds, paired with a top-level UART command/loader, autonomous 1D/2D/BER scanner, and 32-entry RLE Logic Analyzer in `src/project.v`. It intentionally omits instruction caches, speculative pipelines, and privilege levels.
 
 | Block | Implementation | Reason |
 |---|---|---|
@@ -41,7 +41,11 @@ Each instruction word is `{opcode[3:0], imm[11:0]}` (`opcode[15:12] | operand[11
 | `0xB` | `OUT_SAMPLE` | `no_shift = imm[11]`, `pin = imm[10:8]`, `val = imm[7:0]` | Atomically drive `uio_out_o <= val` and sample `uio_in[pin]` (into `last_sample_o` and optionally `sample_reg_o`) on the same clock edge, enabling tight SPI clock/sample timing. |
 | `0xC` | `WAIT_PARAM` / `WAIT_PARAM2` | `sel = imm[8]`, `offset = imm[7:0]` | Wait `saturate_12b((sel ? run_param2 : run_param) + offset)` additional cycles (`WAIT_PARAM 0` waits `run_param` extra cycles, `WAIT_PARAM2 0` waits `run_param2` extra cycles; `0` takes `1` cycle total). |
 | `0xD` | `WAIT_EDGE` | `pol = imm[11]`, `pin = imm[10:8]`, `max = imm[7:0]` | Wait up to `max` (or `run_param` if `max == 0`) cycles for `uio_in[pin] == pol`. Sets `last_sample_o = 1` on hit or `0` on timeout; used for I2C clock stretching and SPI target polling. |
-| `0xE` (`imm[11]=0`) | `LD_TX` / `LD_TX_OD` | `imm[10] = 0`, `od = imm[9]`, `lsb_first = imm[8]`, `val = imm[7:0]` | Load `tx_reg <= val`, `tx_lsb_first <= lsb_first`, and `tx_od <= od` (`0` push-pull `LD_TX`, `1` open-drain `LD_TX_OD`); advance `pc_o`. Reserved sub-encodings `imm[10] = 1` (`0xE400..0xE7FF`) transition to `ENG_FAULT` and clear `uio_oe_o <= 8'h00`. |
+| `0xE` (`imm[11:10]=2'b00`) | `LD_TX` / `LD_TX_OD` | `od = imm[9]`, `lsb_first = imm[8]`, `val = imm[7:0]` | Load `tx_reg <= val`, `tx_lsb_first <= lsb_first`, and `tx_od <= od` (`0` push-pull `LD_TX` `0xE000..0xE1FF`, `1` open-drain `LD_TX_OD` `0xE200..0xE3FF`); advance `pc_o`. |
+| `0xE` (`0xE400..0xE4FF`) | reserved | any | Transition in 1 cycle to `ENG_FAULT` and immediately force `uio_oe_o <= 8'h00`. |
+| `0xE` (`0xE500..0xE5FF`) | `CMP_EQ` | `val = imm[7:0]` | Single-cycle compare `last_sample_o <= (sample_reg_o == imm[7:0])`; advance `pc_o`. |
+| `0xE` (`0xE600..0xE62A`) | `EXT_SYS` | `sub = imm[7:0]` | `0xE600..0xE603`: `LD_TX_FIFO` (push/pop replayable `8`-byte TX FIFO); `0xE610..0xE61F`: `CRC_*` / `LFSR_STEP` / `WAIT_LFSR`; `0xE620..0xE62A`: `MBOX_*` / `TRIG_PEER` / `WAIT_PEER_TRIG` / `WAIT_EXT_TRIG`. Unused `0xE6xx` encodings trap in 1 cycle to `ENG_FAULT` with `uio_oe_o <= 8'h00`. |
+| `0xE` (`0xE700..0xE7FF`) | `WAIT_EDGE_GUARD` | `gpol = imm[7]`, `gpin = imm[6:4]`, `pol = imm[3]`, `pin = imm[2:0]` | Wait for `uio_eff[pin] == pol` while continuously guarding `uio_eff[gpin] == gpol` (aborts immediately to next PC with `last_sample_o = 0` on premature release/glitch). |
 | `0xE` (`imm[11]=1`) | `SHIFT_TX` | `do_shift = imm[10]`, `clk_val = imm[9]`, `clk_pin = imm[8:6]`, `rx_pin = imm[5:3]`, `tx_pin = imm[2:0]` | When `tx_od == 0` (push-pull): drive `uio_out_o[tx_pin]` with `tx_cur_bit` and `uio_out_o[clk_pin] <= clk_val` (if `clk_pin != tx_pin`). When `tx_od == 1` (open-drain): force `uio_out_o <= 0` on `tx_pin`/`clk_pin` and drive `uio_oe_o[tx_pin] <= ~tx_cur_bit` (`0`=release high-Z, `1`=pull low) and `uio_oe_o[clk_pin] <= ~clk_val` (if `clk_pin != tx_pin`). If `do_shift == 1`, shift `tx_reg` by 1 bit and (when `rx_pin != tx_pin`) sample `uio_in[rx_pin]` into `last_sample_o` and `sample_reg_o`. |
 | `0xF` | reserved | any | Transition to `ENG_FAULT` and immediately force `uio_oe_o <= 8'h00`. |
 
@@ -56,7 +60,7 @@ If `CMD_BODY` or `CMD_CRC` stalls for `64 × CLKS_PER_BIT` cycles, the loader pa
 
 | Request `op` | Command | Request arguments | Response `d0..d3` (on `ST_OK`) |
 |---|---|---|---|
-| `0x10` | `PING_INFO` | ignored | `d0 = 0x01` (version), `d1 = 64` (`PROG_DEPTH`), `d2 = 8` (`EVENT_DEPTH`), `d3 = {4'hF, prog_valid, event_overflow, eng_state}` (`d3[7:4]` feature flags: synchronizers, cycle budget, edge capture, 2D scan) |
+| `0x10` | `PING_INFO` | `arg0 = 0` (v2) or `1` (v3) | `arg0=0`: `d0 = 0x01` (v2-compat), `d1 = 64` (`PROG_DEPTH`), `d2 = 8` (`EVENT_DEPTH`), `d3 = {4'hF, prog_valid, event_overflow, eng_state}` (`d3[7:4]` feature flags); `arg0=1`: `d0 = 0x03`, `d1 = 2` (lanes), `d2 = 8` (`tx_fifo_depth`), `d3 =` status flags. |
 | `0x11` | `BEGIN_LOAD` | `arg0 = len` (`1..64`), `arg1 = exp_crc8`, `arg2 = exp_sum8` | Clears `prog_valid` and wipes `imem[0..63]` to `0x0000` (`NOP`) via 1-cycle `prog_clear`; echoes `len, exp_crc, exp_sum, 0` (`ST_BAD_STATE` if `ENG_RUN`, `ST_BAD_ARG` if `len == 0` or `len > 64`) |
 | `0x12` | `WRITE_WORD` | `arg0 = addr`, `arg1 = word[7:0]`, `arg2 = word[15:8]` | Sequential write (`addr == load_idx`); updates incremental `calc_crc` and `calc_sum`; returns `addr, next_idx, 0, 0` |
 | `0x13` | `COMMIT_LOAD` | ignored | Verifies `load_idx == len`, `calc_crc == exp_crc`, `calc_sum == exp_sum`; sets `prog_valid` (`d3 = 1`) or returns `ST_CHECKSUM` (`0x05`) |
@@ -74,6 +78,12 @@ If `CMD_BODY` or `CMD_CRC` stalls for `64 × CLKS_PER_BIT` cycles, the loader pa
 | `0x1F` | `CFG_SCAN_2D` | `arg0 = x_start[7:0]`, `arg1 = x_step`, `arg2[4:0] = nx` (`1..16`), `arg3[3:0] = x_start[11:8]` | Configure outer X axis (`1..16` columns) for single-load 2D grid scan alongside Y axis from `CFG_SCAN` |
 | `0x20` | `START_SCAN_2D` | `arg0[3:0] = y_start[11:8]` | Launch full `(nx × ny)` on-chip grid scan varying both `cmd_param` (Y) and `cmd_param2` (X) from one loaded program |
 | `0x21` | `READ_SCAN_2D` | `arg0` (`0..15`, `0xFE`, `0xFF`) | `0xFF`: `{scan_done, scan_active}`, `total_pass`, `{cur_x, fail_x}`; `0xFE`: `total_fail`, `nx`, `ny`; `0..15`: 32-bit Y pass bitmap for column `x = arg0` |
+| `0x22` | `SET_LANE_CFG` | `arg0 = sub` (`0..3`), `arg1..3` | `0`: set `{la_en, scan_dual_launch, active_lane}` + `cfg_lane0_mask` + `cfg_lane1_mask`; `1`: set `cfg_loopback_mask` + `lane1_scan_param[11:0]`; `2`: read lane/crossbar masks; `3`: read `{la_overflow, la_en, la_wptr}`, `lane1_scan_param`, lane status |
+| `0x23` | `START_DUAL` | `arg0[1:0] = lane_mask`, `arg1..3 = p0, p1` | Synchronized start of `Lane 0` (`arg0[0]`) and/or `Lane 1` (`arg0[1]`) with `param0 = {arg2[3:0], arg1}` and `param1 = {arg2[7:4], arg3}` |
+| `0x24` | `CFG_BER_SCAN` | `arg0 = repeats` (`1..255`), `arg1[6:0] = steps` (`1..64`), `arg2 = {target_lane, y_start[11:8]}` | Configure autonomous statistical BER/bathtub scan inside aliased `scan2_grid[0:15]` (`64 × 8`-bit pass counters) |
+| `0x25` | `START_BER_SCAN` | none (uses `CFG_SCAN` `y_start_lsb`/`step`/`pass_mode`/`expected` + `CFG_BER_SCAN`) | Launch `steps × repeats` autonomous trials (optionally dual-launching `Lane 1` jitter generator); read status/counts via `READ_SCAN_STATUS`/`READ_SCAN_2D` |
+| `0x26` | `TX_FIFO` | `arg0 = cmd` (`0`=clear, `1..3`=push `1..3` bytes), `arg1..3 = bytes` | Manage `active_lane`'s replayable `8`-byte hardware TX FIFO (returns pre-push / clamped next count) |
+| `0x27` | `CFG_CRC_RX` | `arg0 = sub` (`0..2`), `arg1..3` | `0`: set `{crc_on_rx, crc_mode[1:0], rx_lsb}` + 16-bit `crc_poly`; `1`: seed 16-bit `crc_reg`/LFSR; `2`: read config, `crc_reg[15:0]`, and `tx_fifo_count` |
 
 | Status codes: `0x00 ST_OK`, `0x01 ST_BAD_CRC`, `0x02 ST_BAD_OP`, `0x03 ST_BAD_ARG`, `0x04 ST_BAD_STATE`, `0x05 ST_CHECKSUM`.
 
@@ -103,7 +113,7 @@ If `CMD_BODY` or `CMD_CRC` stalls for `64 × CLKS_PER_BIT` cycles, the loader pa
 
 ## Verified example programs (`tools/protocol_asm.py`, `test/test.py`, `test/tb_jtag_tap.v`)
 
-Five protocol demonstrations compile cleanly within the `64`-word `imem` store (`tools/protocol_asm.py`) and execute end-to-end over the UART loader with zero RTL changes:
+Five core v1.2/v2.0 protocol demonstrations below compile cleanly within the `64`-word `imem` store (`tools/protocol_asm.py`, `test/test.py`, `test/tb_jtag_tap.v`), joined by zero-RTL-change v2.0 stretch protocols (`SWD` `DPIDR` `43w`, `PS/2` `20w`, `1-Wire` `23w`, `UART-RX` 2D eye scanner `16w`) and v3.0 dual-lane/BER/guard/CRC programs (`crc8-tx`, `spi-flash-target`, `i2c-target-addr`, `selftest-2d`, `selftest-ber`, `mitm`, `bridge`, `concurrent`):
 
 1. **UART TX (`24` words):** Loaded over `ui_in[0]`, emits `0x55` (`8N1`) on `uio[0]`, and logs `MARK` start/end timestamps (`test_uart_tx_loaded_program`: `PASS`).
 2. **SPI Controller Modes 0–3 (`38 / 39 / 38 / 39` words <= `64`):** Parameterized by `(CPOL, CPHA)` via `build_spi_program(..., mode=0..3)`:

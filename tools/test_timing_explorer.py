@@ -1098,6 +1098,16 @@ class TimingExplorerTests(unittest.TestCase):
         self.assertTrue(formal_rep["all_passed"])
         self.assertEqual(formal_rep["guard_abort_cases"], 64)
 
+        # Verify v3 hardened metrics parsing and core signoff invariants (tolerant to margin-tune improvements)
+        from tools.postpnr_signoff_report import ROOT_DIR, build_postpnr_signoff_report
+
+        v3_sig = build_postpnr_signoff_report(ROOT_DIR / "docs" / "evidence" / "rtl-v3-hardened-metrics.json")
+        self.assertEqual(v3_sig["metrics_source"], "rtl-v3-hardened-metrics.json")
+        self.assertGreater(v3_sig["corners"]["nom_slow_1p08V_125C"]["fmax_r2r_mhz"], 60.0)
+        self.assertGreater(v3_sig["corners"]["nom_fast_1p32V_m40C"]["hold_ws_ns"], 0.0)
+        for key in ("setup_vio", "hold_vio", "route_drc", "magic_drc", "lvs_error", "antenna_nets", "power_grid_vio"):
+            self.assertEqual(v3_sig["violations"][key], 0, msg=f"unexpected {key} violation in v3 metrics")
+
 
 if __name__ == "__main__":
     unittest.main()

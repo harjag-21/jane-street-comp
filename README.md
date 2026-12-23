@@ -29,7 +29,7 @@ python experiments/autonomous_scan_eval.py
 python tools/run_showcase.py --md-out docs/evidence/SHOWCASE_WALKTHROUGH.md
 python tools/sync_robustness_study.py --md-out docs/evidence/rtl-v2-sync-robustness.md
 
-# 2. Explorer CLI + live-RTL multi-protocol, SPI modes 0-3, responder, I2C Fast/Standard, JTAG, SWD, PS/2, 1-Wire, UART-RX 2D eye, formal invariants & signoff (13/13)
+# 2. Explorer CLI + live-RTL multi-protocol, SPI modes 0-3, responder, I2C Fast/Standard, JTAG, SWD, PS/2, 1-Wire, UART-RX 2D eye, formal invariants & signoff (14/14)
 python -m unittest discover -s tools -v
 
 # 3. Safety verifier, disassembler, pin waveforms, formal invariants, post-PnR f_max/power signoff, contract audit (13/13), 50 MHz I2C audit, & 150-seed ISA diff
@@ -38,6 +38,7 @@ python tools/timing_explorer.py disassemble --example swd
 python tools/timing_explorer.py waveform --example onewire --param 2
 python tools/formal_invariants.py --md-out docs/evidence/formal-verification-report.md
 python tools/postpnr_signoff_report.py --md-out docs/evidence/rtl-v2-postpnr-timing-power-signoff.md
+python tools/postpnr_signoff_report.py --metrics docs/evidence/rtl-v3-hardened-metrics.json --md-out docs/evidence/rtl-v3-postpnr-timing-power-signoff.md
 python tools/contract_audit.py
 python tools/i2c_timing_audit.py --md-out docs/evidence/rtl-phase4-i2c-timing-audit.md
 python tools/independent_target_eval.py --md-out docs/evidence/rtl-phase4-independent-target-report.md
@@ -87,7 +88,7 @@ python experiments/v3_flagship_eval.py
 
 ## Verification Results & Scope Limits
 
-- **v3.0 Flagship Hardening & Full Verification (`exp/v3-flagship` @ `3025d9e`, `docs` `48316868202` / `test` `48316867911` / `gds` `48316868350` all `success`):**
+- **v3.0 Flagship Hardening & Full Verification (`exp/v3-flagship` @ `3025d9e` / `6b78801`, `3025d9e`: `docs` `48316868202` / `test` `48316867911` / `gds` `48316868350`; `6b78801`: `docs` `48585917735` / `test` `48585917998` / `gds` `48585917916` — all `success`):**
   - Standalone `iverilog -g2012 -Wall` (`0` warnings): `tb_v1_sequencer` (**`9/9`** groups), `tb_jtag_tap` (`IDCODE=0x1a2b4d6f`, `321` cyc), `formal_sequencer` (`od=4096 illegal=4577 budget=16 guard=64 fifo=OK`), `sequencer_formal_top` compile check, and `tb_fpga_artix7` (`PING_INFO(0/1)` + tri-state PMOD release).
   - Unbounded SymbiYosys SMT & Formal Invariants (`formal_smt` job `148348513068`): **`bmc` (depth 15) `DONE (PASS, rc=0)`** and **`prove` k-induction `DONE (PASS, rc=0)`** via `smtbmc z3` (`formal/protocol_sequencer.sby`, `formal/sequencer_formal_top.v`), paired with exhaustive `tools/formal_invariants.py` (**`6/6`** PASS -> [docs/evidence/formal-verification-report.md](docs/evidence/formal-verification-report.md)).
   - Host Python & Live-RTL Suites: **`29/29`** unit tests passing (`14/14` `tools/` [`201.91s`] + `15/15` `experiments/` [`2.14s`]), **`13/13`** `contract_audit.py`, **`150`-seed `179,708`-cycle `0`-mismatch** ISA diff fuzz ([docs/evidence/rtl-phase4-isa-diff-report.md](docs/evidence/rtl-phase4-isa-diff-report.md)), `autonomous_scan_eval.py` (`12.41×` UART frame reduction), [docs/evidence/rtl-v3-ber-bathtub-report.md](docs/evidence/rtl-v3-ber-bathtub-report.md) (`384`-trial BER bathtub `94/290`, `51,508` cyc / `73` frames, [docs/evidence/rtl-v3-bathtub-crossbar.png](docs/evidence/rtl-v3-bathtub-crossbar.png)), [docs/evidence/rtl-v3-dual-lane-report.md](docs/evidence/rtl-v3-dual-lane-report.md) (`44/52` 2D self-test, MitM, `0xc3` SPI->UART bridge, `30/32` LA transitions, `WAIT_EDGE_GUARD` `0x9F`/`0xEE`, `CRC-8` residue `0`, `EXT_TRIG`, `FAST_BAUD div=13`), and [docs/evidence/SHOWCASE_WALKTHROUGH.md](docs/evidence/SHOWCASE_WALKTHROUGH.md) (`887,733` PNG bytes total `< 1 MB`).
