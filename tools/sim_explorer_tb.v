@@ -37,6 +37,9 @@ module sim_explorer_tb;
   localparam integer MODE_PS2           = 17;
   localparam integer MODE_ONEWIRE       = 18;
   localparam integer MODE_UART_TX_SRC   = 19;
+  localparam integer MODE_SPI_FLASH_CTRL = 20;
+  localparam integer MODE_MITM_BRIDGE   = 21;
+  localparam integer MODE_I2C_TARGET    = 22;
 
   reg        clk = 1'b0;
   reg        rst_n = 1'b0;
@@ -162,6 +165,10 @@ module sim_explorer_tb;
   reg        ps2_dat_drv   = 1'b1;
   reg        ow_dq_low     = 1'b0;
   reg        urx_src_drv   = 1'b1;
+  reg        ds_miso_drv   = 1'b1;
+  reg  [3:0] ds_bit_idx    = 4'd0;
+  reg        ext_i2c_scl   = 1'b1;
+  reg        ext_i2c_sda   = 1'b1;
 
   // Open-drain resolved wires for I2C modes (pins 0=SCL, 1=SDA)
   wire scl_ctrl_low = uio_oe[0] && !uio_out[0];
@@ -199,8 +206,12 @@ module sim_explorer_tb;
         (target_mode == MODE_SPI_MODE1) || (target_mode == MODE_SPI_MODE2) ||
         (target_mode == MODE_SPI_MODE3)) begin
       uio_in = {4'hF, spi_miso_drv, 3'b111};
-    end else if (target_mode == MODE_SPI_EXT_CTRL) begin
+    end else if (target_mode == MODE_SPI_EXT_CTRL || target_mode == MODE_SPI_FLASH_CTRL) begin
       uio_in = {5'b11111, ext_spi_mosi, ext_spi_sclk, ext_spi_cs_n};
+    end else if (target_mode == MODE_MITM_BRIDGE) begin
+      uio_in = {ds_miso_drv, 4'b1111, ext_spi_mosi, ext_spi_sclk, ext_spi_cs_n};
+    end else if (target_mode == MODE_I2C_TARGET) begin
+      uio_in = {6'h3F, ((uio_oe[1] && !uio_out[1]) ? 1'b0 : ext_i2c_sda), ((uio_oe[0] && !uio_out[0]) ? 1'b0 : ext_i2c_scl)};
     end else if ((target_mode == MODE_I2C) || (target_mode == MODE_I2C_STRETCH)) begin
       uio_in = {6'h3F, sda_bus, scl_bus};
     end else if (target_mode == MODE_JTAG_TAP) begin
@@ -797,9 +808,10 @@ module sim_explorer_tb;
     end
   end
 
-  // MODE_I2C, MODE_I2C_STRETCH, MODE_PS2, MODE_ONEWIRE open-drain safety monitor
+  // MODE_I2C, MODE_I2C_STRETCH, MODE_I2C_TARGET, MODE_PS2, MODE_ONEWIRE open-drain safety monitor
   always @(posedge clk) begin
-    if ((target_mode == MODE_I2C) || (target_mode == MODE_I2C_STRETCH) || (target_mode == MODE_PS2)) begin
+    if ((target_mode == MODE_I2C) || (target_mode == MODE_I2C_STRETCH) ||
+        (target_mode == MODE_I2C_TARGET) || (target_mode == MODE_PS2)) begin
       if ((uio_oe[0] && uio_out[0]) || (uio_oe[1] && uio_out[1])) begin
         i2c_od_fault <= 1'b1;
       end
@@ -1014,6 +1026,171 @@ module sim_explorer_tb;
     end
   end
 
+  // MODE_SPI_FLASH_CTRL = 20: external controller for stateful SPI Flash target (`i2c_do_ack=0` tests CS glitch immunity)
+  always @(posedge uo_out[1]) begin : spi_flash_ctrl_blk
+    integer eb, hclks;
+    reg [7:0] cmd_rx, rep_rx;
+    if ((target_mode == MODE_SPI_FLASH_CTRL) && rst_n) begin
+      hclks = (ext_half_clks >= 2) ? ext_half_clks : 6;
+      ext_spi_cs_n = 1'b1; ext_spi_sclk = 1'b0; ext_spi_mosi = 1'b0;
+      repeat (6) @(posedge clk);
+      if (!i2c_do_ack) begin
+        // 2-cycle CS_N glitch -> CS_N=1 -> 8 spurious shared-bus SCLK clocks (should NOT drive MISO or capture!)
+        ext_spi_cs_n = 1'b0;
+        repeat (2) @(posedge clk);
+        ext_spi_cs_n = 1'b1;
+        repeat (4) @(posedge clk);
+        for (eb = 0; eb < 8; eb = eb + 1) begin
+          ext_spi_mosi = spi_resp_byte[7 - eb];
+          repeat (hclks) @(posedge clk);
+          ext_spi_sclk = 1'b1;
+          repeat (hclks) @(posedge clk);
+          ext_spi_sclk = 1'b0;
+        end
+        i2c_rx_byte = {7'd0, uio_oe[3]};
+        i2c_seen    = 1'b0;
+      end else begin
+        cmd_rx = 8'h00; rep_rx = 8'h00;
+        ext_spi_mosi = spi_resp_byte[7];
+        ext_spi_cs_n = 1'b0;
+        repeat (hclks) @(posedge clk);
+        for (eb = 0; eb < 8; eb = eb + 1) begin
+          ext_spi_sclk = 1'b1;
+          cmd_rx = {cmd_rx[6:0], uio_out[3]};
+          repeat (hclks) @(posedge clk);
+          ext_spi_sclk = 1'b0;
+          if (eb < 7) ext_spi_mosi = spi_resp_byte[6 - eb];
+          repeat (hclks) @(posedge clk);
+        end
+        repeat (16) @(posedge clk);
+        ext_spi_mosi = 1'b0;
+        for (eb = 0; eb < 8; eb = eb + 1) begin
+          ext_spi_sclk = 1'b1;
+          rep_rx = {rep_rx[6:0], uio_out[3]};
+          repeat (hclks) @(posedge clk);
+          ext_spi_sclk = 1'b0;
+          repeat (hclks) @(posedge clk);
+        end
+        repeat (4) @(posedge clk);
+        ext_spi_cs_n = 1'b1;
+        i2c_rx_byte  = rep_rx;
+        i2c_seen     = 1'b1;
+      end
+    end
+  end
+
+  // MODE_MITM_BRIDGE = 21: upstream SPI controller on uio[2:0] + downstream SPI slave & UART RX on uio[7:4]
+  always @(posedge uo_out[1]) begin : mitm_up_ctrl_blk
+    integer eb, hclks;
+    if ((target_mode == MODE_MITM_BRIDGE) && rst_n) begin
+      hclks = (ext_half_clks >= 2) ? ext_half_clks : 6;
+      ext_spi_cs_n = 1'b1; ext_spi_sclk = 1'b0; ext_spi_mosi = 1'b0; ext_miso_rx = 8'h00;
+      repeat (6) @(posedge clk);
+      ext_spi_mosi = spi_resp_byte[7];
+      ext_spi_cs_n = 1'b0;
+      repeat (hclks) @(posedge clk);
+      for (eb = 0; eb < 8; eb = eb + 1) begin
+        ext_spi_sclk = 1'b1;
+        ext_miso_rx  = {ext_miso_rx[6:0], uio_out[3]};
+        repeat (hclks) @(posedge clk);
+        ext_spi_sclk = 1'b0;
+        if (eb < 7) ext_spi_mosi = spi_resp_byte[6 - eb];
+        repeat (hclks) @(posedge clk);
+      end
+      repeat (2) @(posedge clk);
+      ext_spi_cs_n = 1'b1;
+      i2c_rx_byte  = ext_miso_rx;
+      i2c_seen     = 1'b1;
+    end
+  end
+
+  wire ds_cs_n = (target_mode == MODE_MITM_BRIDGE) && uio_oe[4] && uio_oe[5] ? uio_out[4] : 1'b1;
+  wire ds_sclk = (target_mode == MODE_MITM_BRIDGE) && uio_oe[5] ? uio_out[5] : 1'b0;
+  always @(negedge ds_cs_n) begin
+    ds_bit_idx  = 4'd0;
+    spi_mosi_rx = 8'h00;
+    ds_miso_drv <= 1'b0; // 0x3D MSB=0
+  end
+  always @(posedge ds_sclk) begin
+    if ((target_mode == MODE_MITM_BRIDGE) && !ds_cs_n) begin
+      spi_mosi_rx <= {spi_mosi_rx[6:0], uio_out[6]};
+    end
+  end
+  always @(negedge ds_sclk) begin
+    if ((target_mode == MODE_MITM_BRIDGE) && !ds_cs_n && (ds_bit_idx < 4'd7)) begin
+      ds_bit_idx   = ds_bit_idx + 4'd1;
+      ds_miso_drv <= (8'h3D >> (7 - ds_bit_idx)) & 1'b1;
+    end
+  end
+
+  wire br_uart_line = ((target_mode == MODE_MITM_BRIDGE) && uio_oe[4] && !uio_oe[5]) ? uio_out[4] : 1'b1;
+  always @(negedge br_uart_line) begin : br_uart_blk
+    integer k;
+    reg [7:0] cap;
+    if ((target_mode == MODE_MITM_BRIDGE) && !uart_mon_busy && uio_oe[4] && !uio_oe[5]) begin
+      uart_mon_busy = 1'b1;
+      repeat (CLKS_PER_BIT / 2) @(posedge clk);
+      if (br_uart_line === 1'b0) begin
+        for (k = 0; k < 8; k = k + 1) begin
+          repeat (CLKS_PER_BIT) @(posedge clk);
+          cap[k] = br_uart_line;
+        end
+        repeat (CLKS_PER_BIT) @(posedge clk);
+        if (br_uart_line === 1'b1) begin
+          uart_mon_byte = cap;
+          uart_mon_seen = 1'b1;
+        end
+      end
+      uart_mon_busy = 1'b0;
+    end
+  end
+
+  // MODE_I2C_TARGET = 22: external open-drain I2C controller verifying address-check target
+  always @(posedge uo_out[1]) begin : i2c_ext_ctrl_blk
+    integer ib;
+    reg ack0, ack1;
+    reg [7:0] dat_b;
+    if ((target_mode == MODE_I2C_TARGET) && rst_n) begin
+      ext_i2c_scl = 1'b1; ext_i2c_sda = 1'b1;
+      repeat (8) @(posedge clk);
+      ext_i2c_sda = 1'b0; repeat (6) @(posedge clk);
+      ext_i2c_scl = 1'b0; repeat (6) @(posedge clk);
+      for (ib = 7; ib >= 0; ib = ib - 1) begin
+        ext_i2c_sda = spi_resp_byte[ib];
+        repeat (6) @(posedge clk);
+        ext_i2c_scl = 1'b1; repeat (6) @(posedge clk);
+        ext_i2c_scl = 1'b0; repeat (6) @(posedge clk);
+      end
+      ext_i2c_sda = 1'b1;
+      repeat (6) @(posedge clk);
+      ext_i2c_scl = 1'b1; repeat (4) @(posedge clk);
+      ack0 = (uio_oe[1] && !uio_out[1]);
+      repeat (4) @(posedge clk);
+      ext_i2c_scl = 1'b0; repeat (6) @(posedge clk);
+      ack1 = 1'b0;
+      if (ack0) begin
+        dat_b = 8'h5A;
+        for (ib = 7; ib >= 0; ib = ib - 1) begin
+          ext_i2c_sda = dat_b[ib];
+          repeat (6) @(posedge clk);
+          ext_i2c_scl = 1'b1; repeat (6) @(posedge clk);
+          ext_i2c_scl = 1'b0; repeat (6) @(posedge clk);
+        end
+        ext_i2c_sda = 1'b1;
+        repeat (6) @(posedge clk);
+        ext_i2c_scl = 1'b1; repeat (4) @(posedge clk);
+        ack1 = (uio_oe[1] && !uio_out[1]);
+        repeat (4) @(posedge clk);
+        ext_i2c_scl = 1'b0; repeat (6) @(posedge clk);
+      end
+      ext_i2c_sda = 1'b0; repeat (4) @(posedge clk);
+      ext_i2c_scl = 1'b1; repeat (4) @(posedge clk);
+      ext_i2c_sda = 1'b1;
+      i2c_rx_byte = {6'd0, ack1, ack0};
+      i2c_seen    = 1'b1;
+    end
+  end
+
   task automatic uart_send_byte_host;
     input [7:0] b;
     integer bit_i;
@@ -1135,6 +1312,10 @@ module sim_explorer_tb;
           ps2_dat_drv    = 1'b1;
           ow_dq_low      = 1'b0;
           urx_src_drv    = 1'b1;
+          ds_miso_drv    = 1'b1;
+          ds_bit_idx     = 4'd0;
+          ext_i2c_scl    = 1'b1;
+          ext_i2c_sda    = 1'b1;
           repeat (6) @(posedge clk);
           rst_n = 1'b1;
           repeat (4) @(posedge clk);
@@ -1148,15 +1329,37 @@ module sim_explorer_tb;
           $fflush(32'h8000_0001);
         end
       end else if (cmd_ch == "b") begin
-        // Set ui_in[2:1] baud selector (0..3) and matching host UART divider
+        // Set ui_in[2:1] baud selector (0..3) and matching host UART divider (respecting FAST_BAUD ui_in[4])
         if ($fscanf(32'h8000_0000, "%d", arg_a) == 1) begin
           ui_in[2:1] = arg_a[1:0];
           case (arg_a[1:0])
-            2'd1: tb_bit_clks = 104;
-            2'd2: tb_bit_clks = 217;
-            2'd3: tb_bit_clks = 434;
+            2'd1: tb_bit_clks = ui_in[4] ? 13 : 104;
+            2'd2: tb_bit_clks = ui_in[4] ? 27 : 217;
+            2'd3: tb_bit_clks = ui_in[4] ? 54 : 434;
             default: tb_bit_clks = CLKS_PER_BIT;
           endcase
+          repeat (2) @(posedge clk);
+          $display("OK");
+          $fflush(32'h8000_0001);
+        end
+      end else if (cmd_ch == "v") begin
+        // Set ui_in[4] FAST_BAUD and update tb_bit_clks
+        if ($fscanf(32'h8000_0000, "%d", arg_a) == 1) begin
+          ui_in[4] = arg_a[0];
+          case (ui_in[2:1])
+            2'd1: tb_bit_clks = arg_a[0] ? 13 : 104;
+            2'd2: tb_bit_clks = arg_a[0] ? 27 : 217;
+            2'd3: tb_bit_clks = arg_a[0] ? 54 : 434;
+            default: tb_bit_clks = CLKS_PER_BIT;
+          endcase
+          repeat (2) @(posedge clk);
+          $display("OK");
+          $fflush(32'h8000_0001);
+        end
+      end else if (cmd_ch == "t") begin
+        // Drive ui_in[3] EXT_TRIG
+        if ($fscanf(32'h8000_0000, "%d", arg_a) == 1) begin
+          ui_in[3] = arg_a[0];
           repeat (2) @(posedge clk);
           $display("OK");
           $fflush(32'h8000_0001);
@@ -1181,6 +1384,10 @@ module sim_explorer_tb;
           ps2_dat_drv    = 1'b1;
           ow_dq_low      = 1'b0;
           urx_src_drv    = 1'b1;
+          ds_miso_drv    = 1'b1;
+          ds_bit_idx     = 4'd0;
+          ext_i2c_scl    = 1'b1;
+          ext_i2c_sda    = 1'b1;
           uart_mon_seen  = 1'b0;
           uart_mon_byte  = 8'h00;
           i2c_seen       = 1'b0;

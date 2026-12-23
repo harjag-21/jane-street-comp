@@ -29,7 +29,63 @@ OPCODES: Dict[str, int] = {
     "LD_TX": 0xE,
     "LD_TX_OD": 0xE,
     "SHIFT_TX": 0xE,
+    "CMP_EQ": 0xE,
+    "WAIT_EDGE_GUARD": 0xE,
+    "LD_TX_FIFO": 0xE,
+    "CRC_CLR_0": 0xE,
+    "CRC_CLR_F": 0xE,
+    "CRC_TO_TX_LO": 0xE,
+    "CRC_TO_TX_LO_OD": 0xE,
+    "CRC_TO_TX_HI": 0xE,
+    "CRC_CMP_SAMPLE": 0xE,
+    "LFSR_STEP": 0xE,
+    "CRC_TO_TX_LO_LSB": 0xE,
+    "WAIT_LFSR": 0xE,
+    "MBOX_SEND_SAMPLE": 0xE,
+    "MBOX_SEND_TX": 0xE,
+    "MBOX_PEEK": 0xE,
+    "MBOX_RECV_SAMPLE": 0xE,
+    "MBOX_RECV_TX": 0xE,
+    "TRIG_PEER": 0xE,
+    "WAIT_PEER_TRIG": 0xE,
+    "WAIT_EXT_TRIG": 0xE,
 }
+
+EXT_SYS_SIMPLE_OPS: Dict[str, Tuple[int, str]] = {
+    "CRC_CLR_0": (0x610, "-"),
+    "CRC_CLR_F": (0x611, "-"),
+    "CRC_TO_TX_LO": (0x612, "-"),
+    "CRC_TO_TX_LO_OD": (0x613, "-"),
+    "CRC_TO_TX_HI": (0x614, "-"),
+    "CRC_CMP_SAMPLE": (0x615, "-"),
+    "LFSR_STEP": (0x616, "-"),
+    "CRC_TO_TX_LO_LSB": (0x617, "-"),
+    "MBOX_SEND_SAMPLE": (0x620, "-"),
+    "MBOX_SEND_TX": (0x621, "-"),
+    "MBOX_PEEK": (0x622, "-"),
+    "MBOX_RECV_SAMPLE": (0x623, "-"),
+    "TRIG_PEER": (0x628, "-"),
+    "WAIT_PEER_TRIG": (0x629, "p1"),
+    "WAIT_EXT_TRIG": (0x62A, "p1"),
+}
+
+EXT_SYS_VALID_SUBS = frozenset([0x00, 0x01, 0x02, 0x03, *range(0x10, 0x2B)])
+
+
+def is_illegal_word(word: int) -> bool:
+    """Return True iff 16-bit word triggers immediate ENG_FAULT / Hi-Z on protocol_sequencer."""
+    w = word & 0xFFFF
+    op = (w >> 12) & 0xF
+    imm = w & 0xFFF
+    if op == 0xF:
+        return True
+    if op == 0xE and ((imm >> 11) & 1) == 0:
+        sub = (imm >> 8) & 0x7
+        if sub == 4:
+            return True
+        if sub == 6 and (imm & 0xFF) not in EXT_SYS_VALID_SUBS:
+            return True
+    return False
 
 UART_OP_PING_INFO = 0x10
 UART_OP_BEGIN_LOAD = 0x11
@@ -49,6 +105,12 @@ UART_OP_SET_CTRL = 0x1E
 UART_OP_CFG_SCAN_2D = 0x1F
 UART_OP_START_SCAN_2D = 0x20
 UART_OP_READ_SCAN_2D = 0x21
+UART_OP_SET_LANE_CFG = 0x22
+UART_OP_START_DUAL = 0x23
+UART_OP_CFG_BER_SCAN = 0x24
+UART_OP_START_BER_SCAN = 0x25
+UART_OP_TX_FIFO = 0x26
+UART_OP_CFG_CRC_RX = 0x27
 
 STOP_REASON_NAMES = {
     0: "NONE",
@@ -217,6 +279,25 @@ def assemble(lines: Iterable[str]) -> List[int]:
                 | tx_pin
             )
             words.append(insn("TX", imm))
+        elif mnem == "CMP_EQ":
+            val = _parse_int(args[0], labels) & 0xFF
+            words.append(insn("TX", 0x500 | val))
+        elif mnem == "WAIT_EDGE_GUARD":
+            gpol = _parse_int(args[0], labels) & 0x1
+            gpin = _parse_int(args[1], labels) & 0x7
+            epol = _parse_int(args[2], labels) & 0x1
+            epin = _parse_int(args[3], labels) & 0x7
+            words.append(insn("TX", 0x700 | (gpol << 7) | (gpin << 4) | (epol << 3) | epin))
+        elif mnem in ("LD_TX_FIFO", "MBOX_RECV_TX"):
+            lsb = (_parse_int(args[0], labels) & 0x1) if len(args) > 0 else 0
+            od = (_parse_int(args[1], labels) & 0x1) if len(args) > 1 else 0
+            base = 0x600 if mnem == "LD_TX_FIFO" else 0x624
+            words.append(insn("TX", base | (od << 1) | lsb))
+        elif mnem == "WAIT_LFSR":
+            mbits = (_parse_int(args[0], labels) & 0x7) if args else 0
+            words.append(insn("TX", 0x618 | mbits))
+        elif mnem in EXT_SYS_SIMPLE_OPS:
+            words.append(insn("TX", EXT_SYS_SIMPLE_OPS[mnem][0]))
         else:
             raise ValueError(f"Unknown mnemonic at PC {pc}: {mnem!r}")
 
@@ -962,6 +1043,338 @@ def build_uart_rx_program(max_wait: int = 64) -> List[int]:
     return assemble(lines)
 
 
+def build_spi_flash_target_program(
+    jedec_id: int = 0xEF,
+    status_reg: int = 0x02,
+    cs_pin: int = 0,
+    sclk_pin: int = 1,
+    mosi_pin: int = 2,
+    miso_pin: int = 3,
+) -> List[int]:
+    """Assemble a stateful SPI Flash Target Responder (38 words <= 64) using `WAIT_EDGE_GUARD` + `CMP_EQ`.
+
+    Guards SCLK waits on `CS_N == 0` so CS glitches cleanly abort and releases MISO Hi-Z (`OE 0x00`).
+    Decodes command byte: `0x9F` -> replies `jedec_id` (`0xEF`), `0x05` -> replies `status_reg` (`0x02`),
+    otherwise replies `0x00`. `run_param` sets max wait limit per edge.
+    """
+    miso_mask = 1 << miso_pin
+    lines = [
+        "OUT 0x00",
+        "OE 0x00",
+        f"WAIT_EDGE 0, {cs_pin}, 0",
+        "JZ flash_abort",
+        f"OE 0x{miso_mask:02x}",
+        "SETCOUNT 0, 8",
+        "flash_rx:",
+        f"WAIT_EDGE_GUARD 0, {cs_pin}, 1, {sclk_pin}",
+        "JZ flash_abort",
+        f"SAMPLE {mosi_pin}, 0",
+        f"WAIT_EDGE_GUARD 0, {cs_pin}, 0, {sclk_pin}",
+        "JZ flash_abort",
+        "LOOP 0, flash_rx",
+        "CMP_EQ 0x9F",
+        "JZ flash_chk_05",
+        f"LD_TX 0x{jedec_id & 0xFF:02x}, 0",
+        "MARK 0x9F",
+        "JMP flash_tx_start",
+        "flash_chk_05:",
+        "CMP_EQ 0x05",
+        "JZ flash_other",
+        f"LD_TX 0x{status_reg & 0xFF:02x}, 0",
+        "MARK 0x05",
+        "JMP flash_tx_start",
+        "flash_other:",
+        "LD_TX 0x00, 0",
+        "MARK_SAMPLE",
+        "flash_tx_start:",
+        "SETCOUNT 0, 8",
+        "flash_tx:",
+        f"SHIFT_TX {miso_pin}, {mosi_pin}, {miso_pin}, 0, 0",
+        f"WAIT_EDGE_GUARD 0, {cs_pin}, 1, {sclk_pin}",
+        "JZ flash_abort",
+        f"WAIT_EDGE_GUARD 0, {cs_pin}, 0, {sclk_pin}",
+        "JZ flash_abort",
+        f"SHIFT_TX {miso_pin}, {mosi_pin}, {miso_pin}, 0, 1",
+        "LOOP 0, flash_tx",
+        "OE 0x00",
+        f"WAIT_EDGE 1, {cs_pin}, 0",
+        "HALT 0",
+        "flash_abort:",
+        "OE 0x00",
+        "MARK 0xEE",
+        "HALT 0",
+    ]
+    return assemble(lines)
+
+
+def build_i2c_target_addr_program(
+    addr7: int = 0x50,
+    scl_pin: int = 0,
+    sda_pin: int = 1,
+    max_wait: int = 120,
+) -> List[int]:
+    """Assemble an open-drain I2C 7-bit target receiver (44 words <= 64) checking address via `CMP_EQ`.
+
+    Only ACKs when received address+W equals `(addr7 << 1)` and captures the following data byte into
+    `sample_reg` + `MARK_SAMPLE`. Safe under `open_drain_pins=(scl_pin, sda_pin)`.
+    """
+    if not (1 <= max_wait <= 255):
+        raise ValueError("max_wait must be in 1..255")
+    sda_mask = 1 << sda_pin
+    addr_w = (addr7 & 0x7F) << 1
+    lines = [
+        "OUT 0x00",
+        "OE 0x00",
+        f"WAIT_EDGE 0, {sda_pin}, {max_wait}",
+        "JZ i2c_tgt_to",
+        f"WAIT_EDGE 0, {scl_pin}, {max_wait}",
+        "JZ i2c_tgt_to",
+        "SETCOUNT 0, 8",
+        "i2c_tgt_addr:",
+        f"WAIT_EDGE 1, {scl_pin}, {max_wait}",
+        "JZ i2c_tgt_to",
+        f"SAMPLE {sda_pin}, 0",
+        f"WAIT_EDGE 0, {scl_pin}, {max_wait}",
+        "JZ i2c_tgt_to",
+        "LOOP 0, i2c_tgt_addr",
+        f"CMP_EQ 0x{addr_w:02x}",
+        "JZ i2c_tgt_nack",
+        f"OE 0x{sda_mask:02x}",
+        f"WAIT_EDGE 1, {scl_pin}, {max_wait}",
+        "JZ i2c_tgt_to",
+        f"WAIT_EDGE 0, {scl_pin}, {max_wait}",
+        "JZ i2c_tgt_to",
+        "OE 0x00",
+        "SETCOUNT 0, 8",
+        "i2c_tgt_data:",
+        f"WAIT_EDGE 1, {scl_pin}, {max_wait}",
+        "JZ i2c_tgt_to",
+        f"SAMPLE {sda_pin}, 0",
+        f"WAIT_EDGE 0, {scl_pin}, {max_wait}",
+        "JZ i2c_tgt_to",
+        "LOOP 0, i2c_tgt_data",
+        f"OE 0x{sda_mask:02x}",
+        f"WAIT_EDGE 1, {scl_pin}, {max_wait}",
+        "JZ i2c_tgt_to",
+        f"WAIT_EDGE 0, {scl_pin}, {max_wait}",
+        "OE 0x00",
+        "MARK_SAMPLE",
+        "HALT 0",
+        "i2c_tgt_nack:",
+        f"WAIT_EDGE 1, {scl_pin}, {max_wait}",
+        f"WAIT_EDGE 0, {scl_pin}, {max_wait}",
+        "MARK 0xFF",
+        "HALT 0",
+        "i2c_tgt_to:",
+        "OE 0x00",
+        "MARK 0xEE",
+        "HALT 0",
+    ]
+    return assemble(lines)
+
+
+def build_crc8_tx_program(
+    n_bytes: int = 2,
+    half_cycles: Optional[int] = 2,
+    cs_pin: int = 0,
+    sclk_pin: int = 1,
+    mosi_pin: int = 2,
+    miso_pin: int = 3,
+) -> List[int]:
+    """Assemble a constant-size (22-word) SPI TX-FIFO + hardware CRC-8/07 trailer transmitter."""
+    if not (1 <= n_bytes <= 8):
+        raise ValueError("n_bytes must be in 1..8")
+    if half_cycles is not None and half_cycles < 2:
+        raise ValueError("half_cycles must be >= 2")
+    w_insn = "WAIT_PARAM 0" if half_cycles is None else f"WAIT {half_cycles - 2}"
+    cs_mask = 1 << cs_pin
+    oe_mask = cs_mask | (1 << sclk_pin) | (1 << mosi_pin)
+    lines = [
+        f"OUT 0x{cs_mask:02x}",
+        f"OE 0x{oe_mask:02x}",
+        "CRC_CLR_0",
+        "OUT 0x00",
+        f"SETCOUNT 1, {n_bytes}",
+        "crc_byte_loop:",
+        "LD_TX_FIFO 0, 0",
+        "SETCOUNT 0, 8",
+        "crc_bit_loop:",
+        f"SHIFT_TX {mosi_pin}, {miso_pin}, {sclk_pin}, 0, 0",
+        w_insn,
+        f"SHIFT_TX {mosi_pin}, {miso_pin}, {sclk_pin}, 1, 0",
+        w_insn,
+        f"SHIFT_TX {mosi_pin}, {miso_pin}, {sclk_pin}, 0, 1",
+        "LOOP 0, crc_bit_loop",
+        "LOOP 1, crc_byte_loop",
+        "CRC_TO_TX_LO",
+        "SETCOUNT 0, 8",
+        "crc_trl_loop:",
+        f"SHIFT_TX {mosi_pin}, {miso_pin}, {sclk_pin}, 0, 0",
+        w_insn,
+        f"SHIFT_TX {mosi_pin}, {miso_pin}, {sclk_pin}, 1, 0",
+        w_insn,
+        f"SHIFT_TX {mosi_pin}, {miso_pin}, {sclk_pin}, 0, 1",
+        "LOOP 0, crc_trl_loop",
+        f"OUT 0x{cs_mask:02x}",
+        "MARK_SAMPLE",
+        "HALT 0",
+    ]
+    return assemble(lines)
+
+
+def build_dual_selftest_spi_target_program(
+    resp_byte: int = 0xAA,
+    jitter_mask_bits: int = 0,
+    cs_pin: int = 0,
+    sclk_pin: int = 1,
+    mosi_pin: int = 2,
+    miso_pin: int = 3,
+    edge_timeout: int = 30,
+) -> List[int]:
+    """Assemble Lane-1 programmable-delay / LFSR-jittered SPI target for internal silicon self-test."""
+    if not (0 <= jitter_mask_bits <= 7):
+        raise ValueError("jitter_mask_bits must be in 0..7")
+    if not (1 <= edge_timeout <= 255):
+        raise ValueError("edge_timeout must be in 1..255")
+    miso_mask = 1 << miso_pin
+    dly_insn = f"WAIT_LFSR {jitter_mask_bits}" if jitter_mask_bits > 0 else "WAIT_PARAM 0"
+    lines = [
+        "OUT 0x00",
+        f"OE 0x{miso_mask:02x}",
+        f"LD_TX 0x{resp_byte & 0xFF:02x}, 0",
+        "SETCOUNT 0, 8",
+        "st_bit:",
+        dly_insn,
+        f"SHIFT_TX {miso_pin}, {mosi_pin}, {miso_pin}, 0, 0",
+        f"WAIT_EDGE 1, {sclk_pin}, {edge_timeout}",
+        "JZ st_timeout",
+        f"WAIT_EDGE 0, {sclk_pin}, {edge_timeout}",
+        "JZ st_timeout",
+        f"SHIFT_TX {miso_pin}, {mosi_pin}, {miso_pin}, 0, 1",
+        "LOOP 0, st_bit",
+        "OE 0x00",
+        "MARK_SAMPLE",
+        "HALT 0",
+        "st_timeout:",
+        "OE 0x00",
+        "MARK 0xEE",
+        "HALT 0",
+    ]
+    return assemble(lines)
+
+
+def build_mitm_spi_injector_programs(
+    *,
+    ack_byte: int = 0x5A,
+    cs0_pin: int = 0,
+    sclk0_pin: int = 1,
+    mosi0_pin: int = 2,
+    miso0_pin: int = 3,
+    cs1_pin: int = 4,
+    sclk1_pin: int = 5,
+    mosi1_pin: int = 6,
+    miso1_pin: int = 7,
+) -> Tuple[List[int], List[int]]:
+    """Assemble (lane0_rx_target, lane1_perturbed_tx) MitM timing-fault injector over internal mailbox."""
+    miso0_mask = 1 << miso0_pin
+    cs1_mask = 1 << cs1_pin
+    oe1_mask = cs1_mask | (1 << sclk1_pin) | (1 << mosi1_pin)
+    lane0 = assemble([
+        "OUT 0x00",
+        f"OE 0x{miso0_mask:02x}",
+        f"LD_TX 0x{ack_byte & 0xFF:02x}, 0",
+        f"WAIT_EDGE 0, {cs0_pin}, 200",
+        "JZ l0_to",
+        "SETCOUNT 0, 8",
+        "l0_bit:",
+        f"SHIFT_TX {miso0_pin}, {mosi0_pin}, {miso0_pin}, 0, 0",
+        f"WAIT_EDGE 1, {sclk0_pin}, 100",
+        "JZ l0_to",
+        f"SHIFT_TX {miso0_pin}, {mosi0_pin}, {miso0_pin}, 0, 1",
+        f"WAIT_EDGE 0, {sclk0_pin}, 100",
+        "JZ l0_to",
+        "LOOP 0, l0_bit",
+        "MBOX_SEND_SAMPLE",
+        "OE 0x00",
+        "MARK_SAMPLE",
+        "HALT 0",
+        "l0_to:",
+        "OE 0x00",
+        "MARK 0xEE",
+        "HALT 0",
+    ])
+    lane1 = assemble([
+        f"OUT 0x{cs1_mask:02x}",
+        f"OE 0x{oe1_mask:02x}",
+        "SETCOUNT 1, 100",
+        "l1_poll:",
+        "MBOX_PEEK",
+        "JZ l1_next",
+        "JMP l1_got",
+        "l1_next:",
+        "LOOP 1, l1_poll",
+        "MARK 0xEE",
+        "HALT 0",
+        "l1_got:",
+        "MBOX_RECV_TX 0, 0",
+        "OUT 0x00",
+        "SETCOUNT 0, 8",
+        "l1_tx:",
+        f"SHIFT_TX {mosi1_pin}, {miso1_pin}, {sclk1_pin}, 0, 0",
+        "WAIT_PARAM 0",
+        f"SHIFT_TX {mosi1_pin}, {miso1_pin}, {sclk1_pin}, 1, 0",
+        "WAIT 1",
+        f"SHIFT_TX {mosi1_pin}, {miso1_pin}, {sclk1_pin}, 0, 1",
+        "LOOP 0, l1_tx",
+        f"OUT 0x{cs1_mask:02x}",
+        "MARK_SAMPLE",
+        "HALT 0",
+    ])
+    return lane0, lane1
+
+
+def build_protocol_bridge_programs(
+    *,
+    bit_cycles: int = 8,
+    ack_byte: int = 0x5A,
+    uart_tx_pin: int = 4,
+) -> Tuple[List[int], List[int]]:
+    """Assemble (lane0_spi_rx, lane1_uart_tx) concurrent SPI->UART bridge via inter-lane mailbox."""
+    if bit_cycles < 3:
+        raise ValueError("bit_cycles must be >= 3")
+    lane0, _ = build_mitm_spi_injector_programs(ack_byte=ack_byte)
+    utx_mask = 1 << uart_tx_pin
+    wait_loop = bit_cycles - 3
+    wait_idle = bit_cycles - 2
+    lane1 = assemble([
+        f"OUT 0x{utx_mask:02x}",
+        f"OE 0x{utx_mask:02x}",
+        "SETCOUNT 1, 200",
+        "br_poll:",
+        "MBOX_PEEK",
+        "JZ br_next",
+        "JMP br_got",
+        "br_next:",
+        "LOOP 1, br_poll",
+        "MARK 0xEE",
+        "HALT 0",
+        "br_got:",
+        "MBOX_RECV_TX 1, 0",
+        "OUT 0x00",
+        f"WAIT {wait_loop}",
+        "SETCOUNT 0, 8",
+        "br_tx:",
+        f"SHIFT_TX {uart_tx_pin}, {uart_tx_pin}, {uart_tx_pin}, 0, 1",
+        f"WAIT {wait_loop}",
+        "LOOP 0, br_tx",
+        f"OUT 0x{utx_mask:02x}",
+        f"WAIT {wait_idle}",
+        "MARK 0xB1",
+        "HALT 0",
+    ])
+    return lane0, lane1
+
+
 def disassemble_word(word: int, pc: int = 0) -> Dict[str, Any]:
     """Decode a single 16-bit sequencer instruction word into mnemonic, operands, and cycle cost."""
     w = word & 0xFFFF
@@ -1021,6 +1434,7 @@ def disassemble_word(word: int, pc: int = 0) -> Dict[str, Any]:
         ops = f"pol={pol}, pin={pin}, max={mw if mw else 'p1'}"
         cyc = f"1..{mw if mw else 'p1'}"
     elif op == 0xE:
+        sub = (imm >> 8) & 0x7
         if (imm >> 11) & 1:
             do_sh = (imm >> 10) & 1
             cval = (imm >> 9) & 1
@@ -1030,15 +1444,44 @@ def disassemble_word(word: int, pc: int = 0) -> Dict[str, Any]:
             mnem = "SHIFT_TX"
             ops = f"tx={tpin}, rx={rpin}, clk={cpin}, cval={cval}, shift={do_sh}"
             cyc = "1"
-        elif ((imm >> 10) & 1) == 0:
+        elif sub in (0, 1, 2, 3):
             od = (imm >> 9) & 1
             lsb = (imm >> 8) & 1
             val = imm & 0xFF
             mnem = "LD_TX_OD" if od else "LD_TX"
             ops = f"val=0x{val:02x}, lsb={lsb}"
             cyc = "1"
+        elif sub == 5:
+            mnem = "CMP_EQ"
+            ops = f"0x{imm & 0xFF:02x}"
+            cyc = "1"
+        elif sub == 7:
+            gpol = (imm >> 7) & 1
+            gpin = (imm >> 4) & 0x7
+            epol = (imm >> 3) & 1
+            epin = imm & 0x7
+            mnem = "WAIT_EDGE_GUARD"
+            ops = f"gpol={gpol}, gpin={gpin}, epol={epol}, epin={epin}"
+            cyc = "1..p1"
+        elif sub == 6:
+            s8 = imm & 0xFF
+            if 0x00 <= s8 <= 0x03:
+                mnem, ops, cyc = "LD_TX_FIFO", f"lsb={s8 & 1}, od={(s8 >> 1) & 1}", "1"
+            elif 0x18 <= s8 <= 0x1F:
+                mbits = s8 & 7
+                mnem, ops, cyc = "WAIT_LFSR", f"mask_bits={mbits}", f"1+min(4095,p1+[0..{(1 << mbits) - 1}])"
+            elif 0x24 <= s8 <= 0x27:
+                mnem, ops, cyc = "MBOX_RECV_TX", f"lsb={s8 & 1}, od={(s8 >> 1) & 1}", "1"
+            else:
+                rev_map = {v[0]: (k, v[1]) for k, v in EXT_SYS_SIMPLE_OPS.items()}
+                if imm in rev_map:
+                    mnem, kind = rev_map[imm]
+                    ops = "-"
+                    cyc = "1..p1" if kind == "p1" else "1"
+                else:
+                    mnem, ops, cyc = "RESERVED_0xE6", f"0x{w:04x}", "1 (fault)"
         else:
-            mnem, ops, cyc = "RESERVED_0xE", f"0x{w:04x}", "1 (fault)"
+            mnem, ops, cyc = "RESERVED_0xE4", f"0x{w:04x}", "1 (fault)"
     else:
         mnem, ops, cyc = "ILLEGAL_0xF", f"0x{w:04x}", "1 (fault)"
     return {
@@ -1097,10 +1540,12 @@ def predict_straight_line_cycles(words: Sequence[int], run_param: int, run_param
     for pc, w in enumerate(words):
         op = (w >> 12) & 0xF
         imm = w & 0xFFF
-        if op in (0x5, 0x6, 0x7, 0xD):
-            raise ValueError(f"Dynamic branch/edge op 0x{op:x} at PC {pc} requires dynamic trace")
-        if op == 0xF or (op == 0xE and ((imm >> 11) & 1) == 0 and ((imm >> 10) & 1) == 1):
+        if is_illegal_word(w):
             raise ValueError(f"Illegal opcode 0x{w:04x} at PC {pc}")
+        if op in (0x5, 0x6, 0x7, 0xD) or (op == 0xE and ((imm >> 8) & 0x7) in (6, 7) and (
+            ((imm >> 8) & 0x7) == 7 or (imm & 0xFF) in (*range(0x18, 0x20), 0x29, 0x2A)
+        )):
+            raise ValueError(f"Dynamic branch/edge/wait op 0x{w:04x} at PC {pc} requires dynamic trace")
         if op == 0x9:  # MARK records pre-increment cycle_cnt_o
             marks.append(cycles)
         cycles += 1
@@ -1198,10 +1643,45 @@ def analyze_timing_bounds(
                     ((next_pc, lc0, lc1, 0), 1 + lim, 1 + lim),
                 ],
             )
-        if op == 0xE:  # OP_TX: LD_TX / LD_TX_OD (imm[11]==0, imm[10]==0) or SHIFT_TX (imm[11]==1)
+        if op == 0xE:
             if ((imm >> 11) & 1) == 0:
-                if ((imm >> 10) & 1) == 0:
+                if is_illegal_word(w):
+                    return ("fault", [(None, 1, 1)])
+                sub = (imm >> 8) & 0x7
+                if sub in (0, 1, 2, 3):  # LD_TX / LD_TX_OD
                     return ("step", [((next_pc, lc0, lc1, last_s), 1, 1)])
+                if sub == 5:  # CMP_EQ
+                    return ("step", [((next_pc, lc0, lc1, 0), 1, 1), ((next_pc, lc0, lc1, 1), 1, 1)])
+                if sub == 7:  # WAIT_EDGE_GUARD
+                    lim = min(0xFFF, max(0, run_param))
+                    return (
+                        "step",
+                        [
+                            ((next_pc, lc0, lc1, 1), 1, 1 + lim),
+                            ((next_pc, lc0, lc1, 0), 1, 1 + lim),
+                        ],
+                    )
+                s8 = imm & 0xFF
+                if 0x00 <= s8 <= 0x03:  # LD_TX_FIFO sets last_sample=avail
+                    return ("step", [((next_pc, lc0, lc1, 0), 1, 1), ((next_pc, lc0, lc1, 1), 1, 1)])
+                if 0x10 <= s8 <= 0x14 or s8 in (0x17, 0x20, 0x21, 0x28):
+                    return ("step", [((next_pc, lc0, lc1, last_s), 1, 1)])
+                if s8 in (0x15, 0x16, 0x22, 0x23) or (0x24 <= s8 <= 0x27):
+                    return ("step", [((next_pc, lc0, lc1, 0), 1, 1), ((next_pc, lc0, lc1, 1), 1, 1)])
+                if 0x18 <= s8 <= 0x1F:  # WAIT_LFSR
+                    jit_max = (1 << (s8 & 0x7)) - 1
+                    wmin = 1 + min(0xFFF, max(0, run_param))
+                    wmax = 1 + min(0xFFF, max(0, run_param + jit_max))
+                    return ("step", [((next_pc, lc0, lc1, last_s), wmin, wmax)])
+                if s8 in (0x29, 0x2A):  # WAIT_PEER_TRIG, WAIT_EXT_TRIG
+                    lim = min(0xFFF, max(0, run_param))
+                    return (
+                        "step",
+                        [
+                            ((next_pc, lc0, lc1, 1), 1, 1 + lim),
+                            ((next_pc, lc0, lc1, 0), 1 + lim, 1 + lim),
+                        ],
+                    )
                 return ("fault", [(None, 1, 1)])
             do_shift = (imm >> 10) & 1
             rx_pin = (imm >> 3) & 7
@@ -1437,14 +1917,50 @@ def predict_dynamic_contract(
                 cycles += 1 + int(wait_spec)
                 last_sample = 1
             pc = next_pc
-        elif op == 0xE:  # OP_TX (LD_TX / LD_TX_OD / SHIFT_TX)
+        elif op == 0xE:  # OP_TX + v3.0 EXT_SYS / CMP_EQ / WAIT_EDGE_GUARD
             if ((imm >> 11) & 1) == 0:
-                if ((imm >> 10) & 1) != 0:
+                if is_illegal_word(w):
                     cycles += 1
                     final_state = "ENG_FAULT"
                     break
-                cycles += 1
-                pc = next_pc
+                sub = (imm >> 8) & 0x7
+                if sub == 5:  # CMP_EQ
+                    last_sample = 1 if (sample_reg == (imm & 0xFF)) else 0
+                    cycles += 1
+                    pc = next_pc
+                elif sub == 7:  # WAIT_EDGE_GUARD (uses edge_waits entry)
+                    if e_idx >= len(edge_waits):
+                        raise ValueError(f"Missing edge_waits entry #{e_idx} at PC {pc}")
+                    wait_spec = edge_waits[e_idx]
+                    e_idx += 1
+                    lim = min(0xFFF, max(0, run_param))
+                    if wait_spec is None or wait_spec > lim:
+                        cycles += 1 + lim
+                        last_sample = 0
+                    elif wait_spec < 0:
+                        # Negative wait_spec indicates guard abort after |wait_spec| - 1 wait cycles
+                        cycles += int(-wait_spec)
+                        last_sample = 0
+                    else:
+                        cycles += 1 + int(wait_spec)
+                        last_sample = 1
+                    pc = next_pc
+                elif sub == 6 and (imm & 0xFF) in (0x29, 0x2A):  # WAIT_PEER_TRIG / WAIT_EXT_TRIG
+                    if e_idx >= len(edge_waits):
+                        raise ValueError(f"Missing edge_waits entry #{e_idx} at PC {pc}")
+                    wait_spec = edge_waits[e_idx]
+                    e_idx += 1
+                    lim = min(0xFFF, max(0, run_param))
+                    if wait_spec is None or wait_spec > lim:
+                        cycles += 1 + lim
+                        last_sample = 0
+                    else:
+                        cycles += 1 + int(wait_spec)
+                        last_sample = 1
+                    pc = next_pc
+                else:
+                    cycles += 1
+                    pc = next_pc
             else:
                 do_shift = (imm >> 10) & 1
                 rx_pin = (imm >> 3) & 7
@@ -1621,7 +2137,7 @@ def verify_program_safety(
     for pc, w in enumerate(raw_words):
         op = (w >> 12) & 0xF
         imm = w & 0xFFF
-        if op == 0xF or (op == 0xE and ((imm >> 11) & 1) == 0 and ((imm >> 10) & 1) == 1):
+        if is_illegal_word(w):
             illegal_opcodes.append({"pc": pc, "word": f"0x{w:04x}"})
         if op in (0x5, 0x6, 0x7):
             tgt = imm & (PROG_DEPTH - 1)
@@ -1629,10 +2145,18 @@ def verify_program_safety(
                 out_of_range_targets.append({"pc": pc, "op": op, "target": tgt, "nwords": nwords})
         if op == 0xA and (imm & 1):
             keep_oe_halts.append(pc)
-        if op == 0xE and ((imm >> 11) & 1) == 0 and ((imm >> 10) & 1) == 0:
-            is_od = bool((imm >> 9) & 1)
-            if od_mask and not is_od:
-                warnings.append(f"PC {pc}: push-pull LD_TX configured alongside open_drain_pins={list(open_drain_pins)}")
+        if op == 0xE and ((imm >> 11) & 1) == 0:
+            sub = (imm >> 8) & 0x7
+            if sub in (0, 1, 2, 3):
+                is_od = bool((imm >> 9) & 1)
+                if od_mask and not is_od:
+                    warnings.append(f"PC {pc}: push-pull LD_TX configured alongside open_drain_pins={list(open_drain_pins)}")
+            elif sub == 6:
+                s8 = imm & 0xFF
+                if (0x00 <= s8 <= 0x03 or 0x24 <= s8 <= 0x27) and od_mask and not ((s8 >> 1) & 1):
+                    warnings.append(f"PC {pc}: push-pull TX load configured alongside open_drain_pins={list(open_drain_pins)}")
+                elif s8 in (0x12, 0x14, 0x17) and od_mask:
+                    warnings.append(f"PC {pc}: push-pull CRC_TO_TX configured alongside open_drain_pins={list(open_drain_pins)}")
         if op == 0xE and ((imm >> 11) & 1) == 1:
             do_sh = (imm >> 10) & 1
             clk_val = (imm >> 9) & 1
@@ -1703,8 +2227,22 @@ def verify_program_safety(
         elif op == 0xB:
             q_io.append((npc, lc0, lc1, imm & 0xFF, oe_v, tx_od_v))
         elif op == 0xE:
-            if ((imm >> 11) & 1) == 0 and ((imm >> 10) & 1) == 0:
-                q_io.append((npc, lc0, lc1, out_v, oe_v, (imm >> 9) & 1))
+            if ((imm >> 11) & 1) == 0:
+                if is_illegal_word(w):
+                    continue
+                sub = (imm >> 8) & 0x7
+                next_od = tx_od_v
+                if sub in (0, 1, 2, 3):
+                    next_od = (imm >> 9) & 1
+                elif sub == 6:
+                    s8 = imm & 0xFF
+                    if 0x00 <= s8 <= 0x03 or 0x24 <= s8 <= 0x27:
+                        next_od = (s8 >> 1) & 1
+                    elif s8 in (0x12, 0x14, 0x17):
+                        next_od = 0
+                    elif s8 == 0x13:
+                        next_od = 1
+                q_io.append((npc, lc0, lc1, out_v, oe_v, next_od))
             elif ((imm >> 11) & 1) == 1:
                 tx_p = imm & 7
                 clk_p = (imm >> 6) & 7
@@ -1815,6 +2353,10 @@ if __name__ == "__main__":
             "ps2",
             "onewire",
             "uart_rx",
+            "spi_flash_target",
+            "i2c_target_addr",
+            "crc8_tx",
+            "dual_selftest",
         ],
         required=True,
     )
@@ -1855,6 +2397,14 @@ if __name__ == "__main__":
         prog = build_onewire_program()
     elif args.example == "uart_rx":
         prog = build_uart_rx_program()
+    elif args.example == "spi_flash_target":
+        prog = build_spi_flash_target_program()
+    elif args.example == "i2c_target_addr":
+        prog = build_i2c_target_addr_program()
+    elif args.example == "crc8_tx":
+        prog = build_crc8_tx_program()
+    elif args.example == "dual_selftest":
+        prog = build_dual_selftest_spi_target_program()
     else:
         prog = build_jtag_idcode_program()
     crc, s8 = program_checksums(prog)

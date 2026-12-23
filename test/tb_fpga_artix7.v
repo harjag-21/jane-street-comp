@@ -13,6 +13,8 @@ module tb_fpga_artix7;
   reg        rst_btn_n  = 1'b0;
   reg        uart_rx    = 1'b1;
   reg  [1:0] sw_baud_sel = 2'b00;
+  reg        sw_fast_baud = 1'b0;
+  reg        ext_trig     = 1'b0;
   wire       uart_tx;
   wire [6:0] status_leds;
   tri1 [7:0] pmod_uio;
@@ -22,13 +24,15 @@ module tb_fpga_artix7;
   tt_artix7_top #(
       .CLKS_PER_BIT(CLKS_PER_BIT)
   ) dut (
-      .clk_100mhz (clk_100mhz),
-      .rst_btn_n  (rst_btn_n),
-      .uart_rx    (uart_rx),
-      .sw_baud_sel(sw_baud_sel),
-      .uart_tx    (uart_tx),
-      .status_leds(status_leds),
-      .pmod_uio   (pmod_uio)
+      .clk_100mhz  (clk_100mhz),
+      .rst_btn_n   (rst_btn_n),
+      .uart_rx     (uart_rx),
+      .sw_baud_sel (sw_baud_sel),
+      .sw_fast_baud(sw_fast_baud),
+      .ext_trig    (ext_trig),
+      .uart_tx     (uart_tx),
+      .status_leds (status_leds),
+      .pmod_uio    (pmod_uio)
   );
 
   function automatic [7:0] crc8_07_step(input [7:0] cur, input [7:0] b);
@@ -156,10 +160,15 @@ module tb_fpga_artix7;
       $finish_and_return(1);
     end
 
-    // PING_INFO (0x10)
+    // PING_INFO (0x10, arg0=0 and arg0=1 v3 telemetry)
     xfer_frame(8'h10, 8'h01, 8'h00, 8'h00, 8'h00, 8'h00);
     if ((rx_frame[4] !== 8'd64) || (rx_frame[5] !== 8'd8) || (rx_frame[6][7:4] !== 4'hF)) begin
-      $display("FAIL PING_INFO depth=%0d ev=%0d flags=%02x", rx_frame[4], rx_frame[5], rx_frame[6]);
+      $display("FAIL PING_INFO(0) depth=%0d ev=%0d flags=%02x", rx_frame[4], rx_frame[5], rx_frame[6]);
+      $finish_and_return(1);
+    end
+    xfer_frame(8'h10, 8'h09, 8'h01, 8'h00, 8'h00, 8'h00);
+    if ((rx_frame[3] !== 8'h03) || (rx_frame[4] !== 8'd2) || (rx_frame[5] !== 8'd8)) begin
+      $display("FAIL PING_INFO(1) ver=%02x lanes=%0d txfifo=%0d", rx_frame[3], rx_frame[4], rx_frame[5]);
       $finish_and_return(1);
     end
 

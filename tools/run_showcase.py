@@ -16,9 +16,14 @@ if str(ROOT_DIR) not in sys.path:
 
 from tools.protocol_asm import (  # noqa: E402
     assemble,
+    build_crc8_tx_program,
+    build_dual_selftest_spi_target_program,
     build_i2c_write_multibyte_program,
+    build_protocol_bridge_programs,
     build_spi_2d_program,
+    build_spi_flash_target_program,
     build_spi_mode0_program,
+    crc8_07,
     insn,
     verify_program_safety,
 )
@@ -130,11 +135,54 @@ def run_showcase(trace_out: Path | None = None) -> Dict[str, Any]:
         assert cap_tr["eng_state"] == "ENG_HALTED"
         assert len(cap_tr["events"]) >= 6
 
+        # 5b. v3.0 Showcase: Dual-lane crossbar self-test, BER bathtub, LA capture, bridge, CRC-8 & WAIT_EDGE_GUARD
+        ping_v3 = client.ping_v3()
+
+        client.set_lane_cfg(active_lane=1, scan_dual_launch=True, lane0_mask=0x07, lane1_mask=0x08, loopback_mask=0x0F, lane1_scan_param=1)
+        client.load_program(build_dual_selftest_spi_target_program(resp_byte=0xAA, jitter_mask_bits=3))
+        client.seed_crc(0xACE1)
+        client.set_lane_cfg(active_lane=0, scan_dual_launch=True, lane0_mask=0x07, lane1_mask=0x08, loopback_mask=0x0F, lane1_scan_param=1)
+        client.load_program(build_spi_mode0_program(0x55))
+        ber_res = client.run_ber_scan(param_start=3, param_step=1, num_steps=12, repeats=16, expected_val=0xAA)
+
+        br0, br1 = build_protocol_bridge_programs(bit_cycles=8, ack_byte=0x5A)
+        client.set_lane_cfg(active_lane=0, scan_dual_launch=False, lane0_mask=0x08, lane1_mask=0x10, loopback_mask=0x00)
+        client.load_program(br0)
+        client.set_lane_cfg(active_lane=1, lane0_mask=0x08, lane1_mask=0x10)
+        client.load_program(br1)
+        transport.configure_target(21, delay_ns=2, spi_resp=0xC3, i2c_ack=6)
+        client.start_dual(launch_lane0=True, launch_lane1=True, param0=0, param1=0)
+        obs_br = transport.wait_execution(10000)
+        assert obs_br.uart_mon_byte == 0xC3
+
+        client.set_lane_cfg(active_lane=0, la_en=True, lane0_mask=0xFF, lane1_mask=0x00)
+        client.load_program(build_spi_mode0_program(0x55))
+        transport.configure_target(0, delay_ns=23, spi_resp=0xAA)
+        client.run_trial(2)
+        la_cap = client.read_la_capture()
+        client.set_lane_cfg(active_lane=0, la_en=False, lane0_mask=0xFF, lane1_mask=0x00)
+
+        client.clear_tx_fifo()
+        client.push_tx_fifo([0xA5, 0x3C])
+        client.cfg_crc_rx(rx_lsb=False, crc_mode=1, crc_on_rx=False, crc_poly=0x0007)
+        client.load_program(build_crc8_tx_program(2, half_cycles=2))
+        crc_tr = client.run_trial(2)
+        crc_state = client.read_crc_rx()
+        assert crc_state["crc_reg"] == 0 and crc_tr["sim_observations"]["spi_mosi_rx"] == crc8_07([0xA5, 0x3C])
+
+        client.load_program(build_spi_flash_target_program(jedec_id=0xEF))
+        transport.configure_target(20, delay_ns=2, spi_resp=0x9F, i2c_ack=1)
+        fl_ok = client.run_trial(20)
+        transport.configure_target(20, delay_ns=2, spi_resp=0x9F, i2c_ack=0)
+        fl_gl = client.run_trial(20)
+        assert fl_ok["events"][-1]["tag"] == 0x9F and fl_gl["events"][-1]["tag"] == 0xEE
+
     # 6. Raw vs 2-FF sync boundary shift study
     sync_rep = run_sync_robustness_study(delays_ns=(25, 37))
 
     return {
         "ping": ping,
+        "ping_v3": ping_v3,
         "safety_verifier": {k: {"verdict": v["verdict"], "words": v["word_count"]} for k, v in verifies.items()},
         "sweep_1d_boundary": cls1d["boundary_low_cycles"],
         "auto_1d_pass_fail": (auto1d["pass_count"], auto1d["fail_count"]),
@@ -145,6 +193,16 @@ def run_showcase(trace_out: Path | None = None) -> Dict[str, Any]:
             "first_fail": auto2d["first_fail"],
             "uart_frames_including_load": auto2d_frames,
         },
+        "v3_ber_selftest": {
+            "total_trials": ber_res["total_pass"] + ber_res["total_fail"],
+            "total_pass": ber_res["total_pass"],
+            "pass_counts": [p["passes"] for p in ber_res["points"]],
+            "sim_scan_cycles": ber_res["sim_scan_cycles"],
+        },
+        "v3_bridge_uart_byte": obs_br.uart_mon_byte,
+        "v3_la_edges": la_cap["count"],
+        "v3_crc8_residue": crc_state["crc_reg"],
+        "v3_flash_guard": (fl_ok["events"][-1]["tag"], fl_gl["events"][-1]["tag"]),
         "cycle_budget_guard": {
             "budget": 25,
             "eng_state": budget_tr["eng_state"],
@@ -193,6 +251,20 @@ def format_markdown(rep: Dict[str, Any]) -> str:
         lines.append(
             f"| {row['delay_ns']} | `{row['mode']}` | `{row['sync_mask']}` | {row['boundary_low_cycles']} |"
         )
+    p3 = rep["ping_v3"]
+    ber = rep["v3_ber_selftest"]
+    lines.extend(
+        [
+            "",
+            "## 4. v3.0 Dual-Lane Crossbar, BER Bathtub & Stateful Extensions",
+            "",
+            f"- **v3 Capabilities (`OP_PING_INFO(1)`):** `version={p3['version']}`, `lanes={p3['lanes']}`, `tx_fifo_depth={p3['tx_fifo_depth']}`",
+            f"- **Dual-Lane Autonomous BER Bathtub (`12` steps × `16` repeats = `{ber['total_trials']}` hardware trials):** `{ber['total_pass']}` pass in `{ber['sim_scan_cycles']}` cycles, counts = `{ber['pass_counts']}`",
+            f"- **SPI->UART Hardware Bridge (Lane 0 -> Mailbox -> Lane 1):** decoded `uart_tx` byte = `0x{rep['v3_bridge_uart_byte']:02x}`",
+            f"- **32-Entry Hardware Logic Analyzer (`cfg_la_en=1`):** `{rep['v3_la_edges']} / 32` pin transitions captured cleanly",
+            f"- **TX FIFO + Hardware CRC-8 Residue + `WAIT_EDGE_GUARD`:** TX CRC-8 residue = `{rep['v3_crc8_residue']}`, Flash JEDEC `0x9F` tag = `0x{rep['v3_flash_guard'][0]:02x}`, premature `CS_N` glitch abort = `0x{rep['v3_flash_guard'][1]:02x}`",
+        ]
+    )
     return "\n".join(lines) + "\n"
 
 

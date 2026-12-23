@@ -24,6 +24,8 @@ from experiments.spi_timing_model import Target  # noqa: E402
 from tools.protocol_asm import (  # noqa: E402
     STOP_REASON_NAMES,
     UART_OP_BEGIN_LOAD,
+    UART_OP_CFG_BER_SCAN,
+    UART_OP_CFG_CRC_RX,
     UART_OP_CFG_SCAN,
     UART_OP_CFG_SCAN_2D,
     UART_OP_COMMIT_LOAD,
@@ -37,18 +39,28 @@ from tools.protocol_asm import (  # noqa: E402
     UART_OP_READ_SCAN_STATUS,
     UART_OP_READ_STATUS,
     UART_OP_SET_CTRL,
+    UART_OP_SET_LANE_CFG,
     UART_OP_START,
+    UART_OP_START_BER_SCAN,
+    UART_OP_START_DUAL,
     UART_OP_START_SCAN,
     UART_OP_START_SCAN_2D,
+    UART_OP_TX_FIFO,
     UART_OP_WRITE_WORD,
     assemble,
+    build_crc8_tx_program,
+    build_dual_selftest_spi_target_program,
     build_i2c_stretch_probe_program,
+    build_i2c_target_addr_program,
     build_i2c_write_byte_program,
     build_i2c_write_multibyte_program,
     build_jtag_idcode_program,
+    build_mitm_spi_injector_programs,
     build_onewire_program,
+    build_protocol_bridge_programs,
     build_ps2_rx_program,
     build_spi_2d_program,
+    build_spi_flash_target_program,
     build_spi_mode0_program,
     build_spi_multibyte_program,
     build_spi_program,
@@ -226,6 +238,16 @@ class IcarusSimTransport(ProtocolTransport):
         resp = self._send_line(f"b {sel & 3}")
         if resp != "OK":
             raise ProtocolError(f"Unexpected baud-sel response: {resp}")
+
+    def set_fast_baud(self, enabled: bool) -> None:
+        resp = self._send_line(f"v {1 if enabled else 0}")
+        if resp != "OK":
+            raise ProtocolError(f"Unexpected fast-baud response: {resp}")
+
+    def set_ext_trig(self, level: int) -> None:
+        resp = self._send_line(f"t {1 if level else 0}")
+        if resp != "OK":
+            raise ProtocolError(f"Unexpected ext-trig response: {resp}")
 
     def set_seed(self, seed: int) -> None:
         resp = self._send_line(f"s {seed & 0xFFFFFFFF:08x}")
@@ -678,8 +700,8 @@ class ProtocolClient:
         return {
             "scan_active": bool(d_p[0] & 0x01),
             "scan_done": bool((d_p[0] >> 1) & 0x01),
-            "total_pass": d_p[1] | ((d_p[2] & 0x03) << 8),
-            "total_fail": d_f[0] | ((d_f[1] & 0x03) << 8),
+            "total_pass": d_p[1] | (d_p[2] << 8),
+            "total_fail": d_f[0] | (d_f[1] << 8),
             "num_x": d_f[2],
             "num_y": d_f[3],
             "cur_x_idx": (d_p[3] >> 4) & 0x0F,
@@ -691,6 +713,221 @@ class ProtocolClient:
             raise ValueError(f"x_idx must be in 0..15, got {x_idx}")
         d = self.require_ok(UART_OP_READ_SCAN_2D, x_idx)
         return d[0] | (d[1] << 8) | (d[2] << 16) | (d[3] << 24)
+
+    def ping_v3(self) -> Dict[str, Any]:
+        d = self.require_ok(UART_OP_PING_INFO, 1)
+        return {
+            "version": d[0],
+            "lanes": d[1],
+            "tx_fifo_depth": d[2],
+            "prog_valid_1": bool((d[3] >> 7) & 1),
+            "eng_state_1": (d[3] >> 5) & 0x3,
+            "la_overflow": bool((d[3] >> 4) & 1),
+            "v3_flags": d[3] & 0xF,
+        }
+
+    def set_lane_cfg(
+        self,
+        *,
+        active_lane: int = 0,
+        scan_dual_launch: bool = False,
+        la_en: bool = False,
+        lane0_mask: int = 0xFF,
+        lane1_mask: int = 0x00,
+        loopback_mask: Optional[int] = None,
+        lane1_scan_param: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        self.invalidate_cache()
+        flags = (active_lane & 1) | ((1 if scan_dual_launch else 0) << 1) | ((1 if la_en else 0) << 2)
+        d0 = self.require_ok(UART_OP_SET_LANE_CFG, 0, flags, lane0_mask & 0xFF, lane1_mask & 0xFF)
+        out: Dict[str, Any] = {
+            "active_lane": d0[0] & 1,
+            "scan_dual_launch": bool((d0[0] >> 1) & 1),
+            "la_en": bool((d0[0] >> 2) & 1),
+            "lane0_mask": d0[1],
+            "lane1_mask": d0[2],
+            "lane_states_raw": d0[3],
+        }
+        if loopback_mask is not None or lane1_scan_param is not None:
+            lb = 0 if loopback_mask is None else (loopback_mask & 0xFF)
+            lp = 0 if lane1_scan_param is None else (lane1_scan_param & 0xFFF)
+            d1 = self.require_ok(UART_OP_SET_LANE_CFG, 1, lb, lp & 0xFF, (lp >> 8) & 0xF)
+            out["loopback_mask"] = d1[0]
+            out["lane1_scan_param"] = d1[1] | ((d1[2] & 0xF) << 8)
+            out["la_overflow"] = bool((d1[3] >> 1) & 1)
+        return out
+
+    def read_lane_cfg(self) -> Dict[str, Any]:
+        d2 = self.require_ok(UART_OP_SET_LANE_CFG, 2)
+        d3 = self.require_ok(UART_OP_SET_LANE_CFG, 3)
+        return {
+            "active_lane": d2[0] & 1,
+            "scan_dual_launch": bool((d2[0] >> 1) & 1),
+            "la_en": bool((d2[0] >> 2) & 1),
+            "lane0_mask": d2[1],
+            "lane1_mask": d2[2],
+            "loopback_mask": d2[3],
+            "la_wptr": d3[0] & 0x3F,
+            "la_overflow": bool((d3[0] >> 7) & 1),
+            "lane1_scan_param": d3[1] | ((d3[2] & 0xF) << 8),
+            "prog_valid_0": bool((d3[3] >> 6) & 1),
+            "prog_valid_1": bool((d3[3] >> 7) & 1),
+            "eng_state_0": d3[3] & 0x3,
+            "eng_state_1": (d3[3] >> 2) & 0x3,
+        }
+
+    def start_dual(
+        self,
+        *,
+        launch_lane0: bool = True,
+        launch_lane1: bool = True,
+        param0: int = 0,
+        param1: int = 0,
+    ) -> None:
+        mask = (1 if launch_lane0 else 0) | ((1 if launch_lane1 else 0) << 1)
+        hi = ((param0 >> 8) & 0xF) | (((param1 >> 8) & 0xF) << 4)
+        self.require_ok(UART_OP_START_DUAL, mask, param0 & 0xFF, hi, param1 & 0xFF)
+
+    def clear_tx_fifo(self) -> None:
+        self.require_ok(UART_OP_TX_FIFO, 0)
+
+    def push_tx_fifo(self, data_bytes: Sequence[int]) -> int:
+        raw = [int(b) & 0xFF for b in data_bytes]
+        if len(raw) > 8:
+            raise ValueError(f"TX FIFO capacity is 8 bytes, got {len(raw)}")
+        cnt = 0
+        for idx in range(0, len(raw), 3):
+            chunk = raw[idx : idx + 3]
+            a1 = chunk[0]
+            a2 = chunk[1] if len(chunk) > 1 else 0
+            a3 = chunk[2] if len(chunk) > 2 else 0
+            d = self.require_ok(UART_OP_TX_FIFO, len(chunk), a1, a2, a3)
+            cnt = d[1]
+        return cnt
+
+    def cfg_crc_rx(
+        self,
+        *,
+        rx_lsb: bool = False,
+        crc_mode: int = 0,
+        crc_on_rx: bool = False,
+        crc_poly: int = 0x0007,
+    ) -> Dict[str, Any]:
+        flags = (1 if rx_lsb else 0) | ((crc_mode & 0x3) << 1) | ((1 if crc_on_rx else 0) << 3)
+        d = self.require_ok(UART_OP_CFG_CRC_RX, 0, flags, crc_poly & 0xFF, (crc_poly >> 8) & 0xFF)
+        return {"flags": d[0], "poly": d[1] | (d[2] << 8), "crc_lo": d[3]}
+
+    def seed_crc(self, seed_val: int) -> None:
+        self.require_ok(UART_OP_CFG_CRC_RX, 1, seed_val & 0xFF, (seed_val >> 8) & 0xFF, 0)
+
+    def read_crc_rx(self) -> Dict[str, Any]:
+        d = self.require_ok(UART_OP_CFG_CRC_RX, 2)
+        return {
+            "rx_lsb": bool(d[0] & 1),
+            "crc_mode": (d[0] >> 1) & 0x3,
+            "crc_on_rx": bool((d[0] >> 3) & 1),
+            "crc_reg": d[1] | (d[2] << 8),
+            "tx_fifo_count": d[3] & 0xF,
+        }
+
+    def run_ber_scan(
+        self,
+        *,
+        param_start: int,
+        param_step: int,
+        num_steps: int,
+        repeats: int,
+        expected_val: int,
+        pass_mode: int = 0,
+        target_lane: int = 0,
+        max_wait_cycles: int = 2000000,
+    ) -> Dict[str, Any]:
+        if not (1 <= num_steps <= 64):
+            raise ValueError(f"num_steps must be in 1..64, got {num_steps}")
+        if not (1 <= repeats <= 255):
+            raise ValueError(f"repeats must be in 1..255, got {repeats}")
+        # OP_CFG_SCAN holds low param_start/step/pass_mode/expected (clamping dummy num_steps<=32, overridden by CFG_BER)
+        self.configure_scan(
+            param_start=param_start,
+            param_step=param_step,
+            num_steps=min(32, num_steps),
+            expected_val=expected_val,
+            pass_mode=pass_mode,
+        )
+        y_hi = (param_start >> 8) & 0xF
+        self.require_ok(
+            UART_OP_CFG_BER_SCAN,
+            repeats & 0xFF,
+            num_steps & 0x7F,
+            y_hi | ((target_lane & 1) << 4),
+            expected_val & 0xFF,
+        )
+        self.require_ok(UART_OP_START_BER_SCAN)
+        per_step_budget = self.compute_scan_wait_cycles(param_start, param_step, num_steps, max_wait_cycles=100000)
+        sim_scan = self.transport.wait_scan_completion(max(int(max_wait_cycles), per_step_budget * repeats))
+        summary: Optional[Dict[str, Any]] = None
+        for _ in range(500):
+            sm = self.read_scan_2d_summary()
+            if sm["scan_done"] and not sm["scan_active"]:
+                summary = sm
+                break
+            time.sleep(0.001)
+        if summary is None:
+            raise ProtocolError("Hardware BER scan did not complete within poll limit")
+        nwords = (num_steps + 3) // 4
+        raw_words = [self.read_scan_2d_column(i) for i in range(nwords)]
+        points: List[Dict[str, Any]] = []
+        for idx in range(num_steps):
+            w = raw_words[idx // 4]
+            passes = (w >> ((idx % 4) * 8)) & 0xFF
+            p_val = (param_start + idx * param_step) & 0xFFF
+            rate = passes / float(repeats)
+            ci_lo, ci_hi = _wilson_ci(passes, repeats)
+            points.append({
+                "idx": idx,
+                "param": p_val,
+                "passes": passes,
+                "repeats": repeats,
+                "pass_rate": round(rate, 4),
+                "wilson_95_ci": [round(ci_lo, 4), round(ci_hi, 4)],
+            })
+        out: Dict[str, Any] = {
+            **summary,
+            "param_start": param_start,
+            "param_step": param_step,
+            "num_steps": num_steps,
+            "repeats": repeats,
+            "expected_val": expected_val,
+            "pass_mode": pass_mode,
+            "target_lane": target_lane,
+            "points": points,
+        }
+        if sim_scan is not None:
+            out["sim_scan_cycles"] = sim_scan[1]
+            out["sim_uo_out"] = sim_scan[0]
+        return out
+
+    def read_la_capture(self) -> Dict[str, Any]:
+        lcfg = self.read_lane_cfg()
+        count = int(lcfg["la_wptr"])
+        nwords = (count + 1) // 2
+        entries: List[Dict[str, int]] = []
+        cum_ts = 0
+        for wi in range(min(16, nwords)):
+            w = self.read_scan_2d_column(wi)
+            for slot in range(2):
+                if len(entries) >= count:
+                    break
+                half = (w >> (slot * 16)) & 0xFFFF
+                delta = half & 0xFF
+                pins = (half >> 8) & 0xFF
+                cum_ts += delta + (1 if entries else 0)
+                entries.append({"idx": len(entries), "delta": delta, "ts_cycles": cum_ts, "pins": pins})
+        return {
+            "count": count,
+            "overflow": lcfg["la_overflow"],
+            "entries": entries,
+        }
 
     @staticmethod
     def compute_scan_wait_cycles(
@@ -1315,7 +1552,69 @@ def _get_example_program_and_pins(
         return build_onewire_program(reset_low_cycles=16), [0], ((0, "OW_DQ"),)
     if example == "uart-rx":
         return build_uart_rx_program(max_wait=64), [], ((0, "UART_RX"), (1, "TRIG"))
+    if example == "spi-flash-target":
+        return build_spi_flash_target_program(), [], ((0, "CS_N"), (1, "SCLK"), (2, "MOSI"), (3, "MISO"))
+    if example == "i2c-target-addr":
+        return build_i2c_target_addr_program(0x50), [0, 1], ((0, "SCL"), (1, "SDA"))
+    if example == "crc8-tx":
+        return build_crc8_tx_program(2, half_cycles=2), [], ((0, "CS_N"), (1, "SCLK"), (2, "MOSI"), (3, "MISO"))
     raise ValueError(f"Unknown protocol example: {example!r}")
+
+
+def _wilson_ci(passes: int, trials: int, z: float = 1.959963984540054) -> Tuple[float, float]:
+    """Return 95% Wilson score interval `(lo, hi)` for `passes / trials`."""
+    if trials <= 0:
+        return 0.0, 0.0
+    phat = passes / float(trials)
+    denom = 1.0 + (z * z) / trials
+    center = (phat + (z * z) / (2.0 * trials)) / denom
+    half = (z / denom) * ((phat * (1.0 - phat) / trials + (z * z) / (4.0 * trials * trials)) ** 0.5)
+    return max(0.0, center - half), min(1.0, center + half)
+
+
+def render_la_capture_markdown(
+    capture: Dict[str, Any],
+    *,
+    pin_labels: Sequence[Tuple[int, str]] = ((0, "PIO0"), (1, "PIO1"), (2, "PIO2"), (3, "PIO3")),
+    max_width: int = 96,
+    title: str = "Hardware Logic-Analyzer Capture Waveform",
+) -> str:
+    """Reconstruct and render an ASCII pin waveform directly from hardware LA capture entries."""
+    entries = capture.get("entries", [])
+    if not entries:
+        return f"# {title}\n\n- No edges captured (`count=0`, `overflow={capture.get('overflow')}`).\n"
+    total_cyc = max(1, int(entries[-1]["ts_cycles"]) + 1)
+    # Build sample array over captured cycle range (bounded to max_width if long)
+    step = 1 if total_cyc <= max_width else ((total_cyc + max_width - 1) // max_width)
+    cols = list(range(0, total_cyc, step))
+    timeline_pins: List[int] = []
+    cur_pins = entries[0]["pins"]
+    ei = 0
+    for c in cols:
+        while ei < len(entries) and int(entries[ei]["ts_cycles"]) <= c:
+            cur_pins = int(entries[ei]["pins"])
+            ei += 1
+        timeline_pins.append(cur_pins)
+    lines = [
+        f"# {title}",
+        "",
+        f"- **Captured transitions:** `{capture['count']} / 32` (`overflow={capture['overflow']}`, `span_cycles={total_cyc}`, `step={step}`)",
+        "",
+        "```text",
+        f"{'STEP':<10}: " + "".join(str((c // 10) % 10) for c in cols),
+        f"{'MOD10':<10}: " + "".join(str(c % 10) for c in cols),
+    ]
+    for pin_idx, label in pin_labels:
+        lines.append(f"{label:<10}: " + "".join("1" if ((pv >> pin_idx) & 1) else "0" for pv in timeline_pins))
+    lines += [
+        "```",
+        "",
+        "| Idx | Delta | ts_cycles | `uio[7:0]` |",
+        "|---|---|---|---|",
+    ]
+    for e in entries[:16]:
+        lines.append(f"| {e['idx']} | {e['delta']} | {e['ts_cycles']} | `0x{e['pins']:02x}` |")
+    return "\n".join(lines) + "\n"
 
 
 def render_program_waveform_markdown(
@@ -1433,6 +1732,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "ps2",
         "onewire",
         "uart-rx",
+        "spi-flash-target",
+        "i2c-target-addr",
+        "crc8-tx",
     ]
     all_example_choices = example_choices + ["spi2d"]
 
@@ -1490,6 +1792,35 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_wav.add_argument("--param2", type=int, default=0)
     p_wav.add_argument("--max-cycles", type=int, default=96)
     p_wav.add_argument("--md-out", type=Path)
+
+    p_ber = sub.add_parser("ber-scan", help="Run hardware statistical BER / timing-bathtub scan (0x24-0x25)")
+    p_ber.add_argument("--sim", action="store_true")
+    p_ber.add_argument("--port")
+    p_ber.add_argument("--baud", type=int, default=115200)
+    p_ber.add_argument("--selftest", action="store_true", help="Use Lane-1 internal crossbar LFSR-jittered SPI target")
+    p_ber.add_argument("--delay-ns", type=int, default=37)
+    p_ber.add_argument("--jitter-ns", type=int, default=9)
+    p_ber.add_argument("--jitter-bits", type=int, default=3)
+    p_ber.add_argument("--start", type=int, default=0)
+    p_ber.add_argument("--step", type=int, default=1)
+    p_ber.add_argument("--steps", type=int, default=10)
+    p_ber.add_argument("--repeats", type=int, default=32)
+    p_ber.add_argument("--expect", type=lambda x: int(x, 0), default=0xAA)
+
+    p_la = sub.add_parser("la-capture", help="Capture and render actual 32-edge hardware logic-analyzer waveform")
+    p_la.add_argument("--sim", action="store_true")
+    p_la.add_argument("--port")
+    p_la.add_argument("--baud", type=int, default=115200)
+    p_la.add_argument("--example", choices=example_choices, default="spi")
+    p_la.add_argument("--param", type=int, default=2)
+    p_la.add_argument("--md-out", type=Path)
+
+    p_dual = sub.add_parser("dual-demo", help="Run dual-lane v3.0 demo (concurrent, bridge, mitm, selftest-2d, selftest-ber)")
+    p_dual.add_argument("--sim", action="store_true")
+    p_dual.add_argument("--port")
+    p_dual.add_argument("--baud", type=int, default=115200)
+    p_dual.add_argument("--mode", choices=["concurrent", "bridge", "mitm", "selftest-2d", "selftest-ber"], required=True)
+    p_dual.add_argument("--param", type=int, default=2)
 
     args = parser.parse_args(argv)
     if args.cmd == "verify":
@@ -1679,6 +2010,25 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 words = build_uart_rx_program(max_wait=64)
                 if param == 2:
                     param = 8
+            elif args.example == "spi-flash-target":
+                if args.sim:
+                    transport.configure_target(20, delay_ns=6, spi_resp=0x9F, i2c_ack=args.i2c_ack)
+                words = build_spi_flash_target_program()
+                if param <= 2:
+                    param = 120
+            elif args.example == "i2c-target-addr":
+                if args.sim:
+                    transport.configure_target(22, delay_ns=6, spi_resp=(0x50 << 1) if args.i2c_ack else 0x42, i2c_ack=1)
+                words = build_i2c_target_addr_program(0x50)
+                if param <= 2:
+                    param = 120
+            elif args.example == "crc8-tx":
+                if args.sim:
+                    transport.configure_target(0, delay_ns=args.delay_ns, spi_resp=0xAA)
+                words = build_crc8_tx_program(2, half_cycles=2)
+                client.clear_tx_fifo()
+                client.push_tx_fifo([0xA5, 0x3C])
+                client.cfg_crc_rx(rx_lsb=False, crc_mode=1, crc_on_rx=False, crc_poly=0x0007)
             else:
                 if args.sim:
                     transport.configure_target(11, delay_ns=0)
@@ -1686,11 +2036,127 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             client.load_program(words)
             rp2 = args.param2 if args.param2 else (5 if args.example == "uart-rx" else 0)
             result = client.run_trial(param, run_param2=rp2)
+            if args.example == "crc8-tx":
+                result["crc_state"] = client.read_crc_rx()
             if args.example == "jtag":
                 result["decoded_idcode_hex"] = f"0x{decode_jtag_idcode_events(result['events']):08x}"
             elif args.example == "swd" and len(result["events"]) >= 4:
                 result["decoded_dpidr_hex"] = f"0x{decode_swd_dpidr_events(result['events']):08x}"
             print(json.dumps(result, indent=2, sort_keys=True))
+            return 0
+
+        if args.cmd == "ber-scan":
+            if args.selftest:
+                client.set_lane_cfg(
+                    active_lane=1,
+                    scan_dual_launch=True,
+                    lane0_mask=0x07,
+                    lane1_mask=0x08,
+                    loopback_mask=0x0F,
+                    lane1_scan_param=args.delay_ns if args.delay_ns < 16 else 2,
+                )
+                tgt_prog = build_dual_selftest_spi_target_program(resp_byte=args.expect, jitter_mask_bits=args.jitter_bits)
+                client.load_program(tgt_prog)
+                client.seed_crc(0xACE1)
+                client.set_lane_cfg(
+                    active_lane=0,
+                    scan_dual_launch=True,
+                    lane0_mask=0x07,
+                    lane1_mask=0x08,
+                    loopback_mask=0x0F,
+                    lane1_scan_param=args.delay_ns if args.delay_ns < 16 else 2,
+                )
+            elif args.sim:
+                transport.configure_target(6, delay_ns=args.delay_ns, spi_resp=args.expect, i2c_ack=args.jitter_ns)
+            client.load_program(build_spi_mode0_program(0x55))
+            res = client.run_ber_scan(
+                param_start=args.start,
+                param_step=args.step,
+                num_steps=args.steps,
+                repeats=args.repeats,
+                expected_val=args.expect,
+            )
+            print(json.dumps(res, indent=2, sort_keys=True))
+            return 0
+
+        if args.cmd == "la-capture":
+            words, _, pin_labels = _get_example_program_and_pins(args.example)
+            if args.sim:
+                transport.configure_target(0, delay_ns=23, spi_resp=0xAA)
+            client.set_lane_cfg(active_lane=0, la_en=True, lane0_mask=0xFF, lane1_mask=0x00)
+            client.load_program(words)
+            tr = client.run_trial(args.param)
+            cap = client.read_la_capture()
+            md = render_la_capture_markdown(cap, pin_labels=pin_labels, title=f"Hardware LA Capture — {args.example}")
+            if args.md_out:
+                args.md_out.parent.mkdir(parents=True, exist_ok=True)
+                args.md_out.write_text(md, encoding="utf-8")
+            print(json.dumps({"trial": tr, "capture": cap}, indent=2, sort_keys=True))
+            return 0
+
+        if args.cmd == "dual-demo":
+            if args.mode == "selftest-2d":
+                client.set_lane_cfg(active_lane=1, scan_dual_launch=True, lane0_mask=0x07, lane1_mask=0x08, loopback_mask=0x0F)
+                client.load_program(build_dual_selftest_spi_target_program(resp_byte=0xAA, jitter_mask_bits=0))
+                client.set_lane_cfg(active_lane=0, scan_dual_launch=True, lane0_mask=0x07, lane1_mask=0x08, loopback_mask=0x0F)
+                client.load_program(build_spi_mode0_program(0x55))
+                res = client.run_autonomous_2d_scan(
+                    x_start=0, x_step=1, num_x=8, y_start=2, y_step=1, num_y=12, expected_val=0xAA
+                )
+                out = {k: v for k, v in res.items() if k != "grid"}
+                out["grid"] = {f"{k[0]},{k[1]}": v for k, v in res["grid"].items()}
+                print(json.dumps(out, indent=2, sort_keys=True))
+                return 0
+            if args.mode == "selftest-ber":
+                client.set_lane_cfg(active_lane=1, scan_dual_launch=True, lane0_mask=0x07, lane1_mask=0x08, loopback_mask=0x0F, lane1_scan_param=1)
+                client.load_program(build_dual_selftest_spi_target_program(resp_byte=0xAA, jitter_mask_bits=3))
+                client.seed_crc(0xACE1)
+                client.set_lane_cfg(active_lane=0, scan_dual_launch=True, lane0_mask=0x07, lane1_mask=0x08, loopback_mask=0x0F, lane1_scan_param=1)
+                client.load_program(build_spi_mode0_program(0x55))
+                res = client.run_ber_scan(param_start=3, param_step=1, num_steps=12, repeats=32, expected_val=0xAA)
+                print(json.dumps(res, indent=2, sort_keys=True))
+                return 0
+            if args.mode == "mitm":
+                l0, l1 = build_mitm_spi_injector_programs(ack_byte=0x5A)
+                if args.sim:
+                    transport.configure_target(21, delay_ns=2, spi_resp=0xA5, i2c_ack=6)
+                client.set_lane_cfg(active_lane=0, lane0_mask=0x08, lane1_mask=0x70)
+                client.load_program(l0)
+                client.set_lane_cfg(active_lane=1, lane0_mask=0x08, lane1_mask=0x70)
+                client.load_program(l1)
+                client.start_dual(launch_lane0=True, launch_lane1=True, param0=args.param, param1=args.param)
+                obs = transport.wait_execution(10000)
+                client.set_lane_cfg(active_lane=0, lane0_mask=0x08, lane1_mask=0x70)
+                s0 = client.read_status()
+                client.set_lane_cfg(active_lane=1, lane0_mask=0x08, lane1_mask=0x70)
+                s1 = client.read_status()
+                print(json.dumps({"mode": "mitm", "lane0": s0, "lane1": s1, "sim_observations": asdict(obs) if obs else None}, indent=2, sort_keys=True))
+                return 0
+            if args.mode == "bridge":
+                l0, l1 = build_protocol_bridge_programs(bit_cycles=8, ack_byte=0x5A)
+                if args.sim:
+                    transport.configure_target(21, delay_ns=2, spi_resp=0xC3, i2c_ack=6)
+                client.set_lane_cfg(active_lane=0, lane0_mask=0x08, lane1_mask=0x10)
+                client.load_program(l0)
+                client.set_lane_cfg(active_lane=1, lane0_mask=0x08, lane1_mask=0x10)
+                client.load_program(l1)
+                client.start_dual(launch_lane0=True, launch_lane1=True, param0=0, param1=0)
+                obs = transport.wait_execution(10000)
+                client.set_lane_cfg(active_lane=1, lane0_mask=0x08, lane1_mask=0x10)
+                s1 = client.read_status()
+                print(json.dumps({"mode": "bridge", "lane1": s1, "sim_observations": asdict(obs) if obs else None}, indent=2, sort_keys=True))
+                return 0
+            # concurrent: Lane 0 SPI on uio[3:0] + Lane 1 UART on uio[4] simultaneously!
+            l0 = build_spi_mode0_program(0x55, cs_pin=0, sclk_pin=1, mosi_pin=2, miso_pin=3)
+            l1 = build_uart_tx_program(0xB6, bit_cycles=8, pin=4)
+            client.set_lane_cfg(active_lane=0, la_en=True, lane0_mask=0x0F, lane1_mask=0x10)
+            client.load_program(l0)
+            client.set_lane_cfg(active_lane=1, la_en=True, lane0_mask=0x0F, lane1_mask=0x10)
+            client.load_program(l1)
+            client.start_dual(launch_lane0=True, launch_lane1=True, param0=args.param, param1=0)
+            transport.wait_execution(5000)
+            cap = client.read_la_capture()
+            print(json.dumps({"mode": "concurrent", "la_edges": cap["count"], "entries": cap["entries"][:8]}, indent=2, sort_keys=True))
             return 0
 
     return 1
