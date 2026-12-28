@@ -15,7 +15,7 @@ You can also include images in this folder and reference them in the markdown. E
 - **Deterministic ISA (`0x0`–`0xE`, `0xF` + reserved fault trap):** Single-cycle primitives (`NOP`, `OUT`, `OE`, `SAMPLE`, `CMP_EQ`, `JZ`, `JMP`, `SETCOUNT`, `LOOP`, `MARK`, `HALT`, atomic `OUT_SAMPLE`, `LD_TX`/`LD_TX_OD`/`SHIFT_TX`, and `EXT_SYS` TX FIFO/CRC/LFSR/Mailbox/Trigger ops) plus cycle-exact `WAIT`, `WAIT_PARAM`/`WAIT_PARAM2`, `WAIT_EDGE`, and `WAIT_EDGE_GUARD` (instant premature-release glitch abort on CS/SCL guards). Unallocated `0xE4xx`, unused `0xE6xx`, and `0xFxxx` trap in 1 cycle to `ENG_FAULT` with `uio_oe[7:0] = 0`.
 - **Host UART control plane (`ui_in[0]` RX, `uo_out[0]` TX, `ui_in[2:1]` baud, `ui_in[4]` `FAST_BAUD`, `ui_in[3]` `EXT_TRIG`):** 8-byte CRC-8/07 frames (`0x10`–`0x27`), with `FAST_BAUD` scaling dividers from `104/217/434` down to `13/27/54` (`~926 kbaud` at matched `12/25/50 MHz` `baud_sel`, or up to `~3.85 Mbaud` using `div=13` @ `50 MHz`), 2-FF RX/`EXT_TRIG` synchronization, optional 2-FF `uio_in` sync mask, 16-bit execution cycle budget guard, and deselection reset (`ena & rst_n`).
 - **Autonomous 1D / 2D / BER Bathtub Scanner & 32-Entry Hardware Logic Analyzer (`0x1A`–`0x25`):** Executes 1D sweeps (`<= 32` steps), single-load 2D grids (`<= 16 × 32`), or hardware BER bathtub scans (`<= 64` steps × `<= 255` repeats, paired with `Lane 1` LFSR jitter) autonomously on-chip, while `cfg_la_en` aliases the `scan2_grid` storage as a 32-entry RLE pin-transition logic analyzer (`50 MHz` resolution).
-- **Live telemetry outputs:** `uo_out[1] = trial_active`, `uo_out[2] = prog_valid`, `uo_out[4:3] = eng_state`, `uo_out[5] = event_overflow`, `uo_out[6] = scan_active`, `uo_out[7] = scan_done`.
+- **Live telemetry outputs:** `uo_out[1] = trial_active_0 | trial_active_1`, `uo_out[2] = prog_valid_0`, `uo_out[4:3] = eng_state_0`, `uo_out[5] = event_overflow_0` (`uo_out[5:2]` reflect `Lane 0`; read `Lane 1` state via `OP_PING_INFO(1)` / `OP_SET_LANE_CFG(3)`), `uo_out[6] = scan_active`, `uo_out[7] = scan_done`.
 
 ![Hardware BER Bathtub and Zero-External-HW Crossbar 2D Self-Test](evidence/rtl-v3-bathtub-crossbar.png)
 
@@ -28,11 +28,11 @@ You can also include images in this folder and reference them in the markdown. E
    - **Protocol examples:** `uart`, `uart-multibyte`, `uart-rx`, `crc8-tx` (TX FIFO + CRC-8 self-check), `spi`, `spi-multibyte`, `spi-mode1..3`, `spi-responder`, `spi-flash-target` (`WAIT_EDGE_GUARD` JEDEC `0x9F` + CS-glitch guard), `i2c-fast-compliant`, `i2c-multibyte`, `i2c-100k`, `i2c-target-addr`, `jtag`, `swd`, `ps2`, and `onewire`.
    - `python tools/timing_explorer.py sweep --sim --delay-ns 23 --min-low 2 --max-low 8 --method sweep --out trace.jsonl --report report.md` & `replay trace.jsonl`
 2. **Run formal, unit, differential, and Cocotb suites:**
-   - `python tools/formal_invariants.py` + `sby -f formal/protocol_sequencer.sby` (SymbiYosys BMC + k-induction SMT proofs)
+   - `python tools/formal_invariants.py` + `sby -f formal/protocol_sequencer.sby` (SymbiYosys bounded BMC depth 15 + unbounded k-induction SMT proofs on `protocol_sequencer.v`)
    - `python -m unittest discover -s tools -v` and `python -m unittest discover -s experiments -v`
    - `iverilog -g2012 -Wall` benches: `tb_v1_sequencer`, `tb_jtag_tap`, `formal_sequencer`, `tb_fpga_artix7`
-   - Full Cocotb RTL & post-PnR functional GL tests (`15/15` across v1/v2/v3): `cd test && make -B`
-3. **Hardware / FPGA:** `info.yaml` sets `clock_hz: 50000000` (`ui_in[2:1]=2'b11` for `115200` baud; `ui_in[4]` selects `FAST_BAUD`; `ui_in[3]` is `EXT_TRIG`; `fpga/artix7/tt_artix7_top.v` + `arty_a7_35t.xdc` map cleanly to Digilent Arty A7).
+   - Full Cocotb RTL & post-PnR functional GL tests (`16/16` across v1/v2/v3 + audit regressions): `cd test && make -B`
+3. **Hardware / FPGA:** `info.yaml` sets `clock_hz: 50000000` (`ui_in[2:1]=2'b11` for `115200` baud; `ui_in[4]` selects `FAST_BAUD`; `ui_in[3]` is `EXT_TRIG`; `fpga/artix7/tt_artix7_top.v` + `arty_a7_35t.xdc` map cleanly to Digilent Arty A7 with `SW[2]` on `C10`, `SYNTHESIS`/`XILINX_SYNTH` `BUFG`, and 2-FF reset-release synchronization).
 
 ## External hardware
 

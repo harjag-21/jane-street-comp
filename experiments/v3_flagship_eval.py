@@ -128,6 +128,7 @@ def run_v3_flagship_evaluation() -> Dict[str, Any]:
         obs_bridge = transport.wait_execution(10000)
 
         # 5. Concurrent Dual-Lane SPI + UART + 32-entry Hardware LA Capture
+        transport.configure_target(0, delay_ns=23, spi_resp=0xAA)
         con_l0 = build_spi_mode0_program(0x55, cs_pin=0, sclk_pin=1, mosi_pin=2, miso_pin=3)
         con_l1 = build_uart_tx_program(0xB6, bit_cycles=8, pin=4)
         client.set_lane_cfg(active_lane=0, la_en=True, lane0_mask=0x0F, lane1_mask=0x10, loopback_mask=0x00)

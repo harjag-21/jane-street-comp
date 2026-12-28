@@ -1614,5 +1614,88 @@ async def test_v3_stateful_target_guard_crc_txfifo_and_fastbaud(dut):
     dut.ui_in.value = 0x01
 
 
+@cocotb.test()
+async def test_v3_audit_fixes_ber64_load_guard_and_virt_mask(dut):
+    """Verify ber_steps=64 termination, mid-load active_lane guard, virt_bus lane masks, and async LA preservation."""
+    cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
+    await reset_dut(dut)
+
+    # 1. ber_steps == 64 must terminate cleanly without 6-bit scan_idx wraparound
+    assert (await send_cmd(dut, UART_OP_SET_LANE_CFG, req_id=80, arg0=0, arg1=0x00, arg2=0xFF, arg3=0x00))[2] == 0
+    assert (await load_program(dut, [0x0000, 0xA000]))[2] == 0  # NOP; HALT 0 (sample_reg == 0x00)
+    assert (await send_cmd(dut, UART_OP_CFG_SCAN, req_id=81, arg0=0, arg1=1, arg2=1, arg3=0x00))[2] == 0
+    assert (await send_cmd(dut, UART_OP_CFG_BER_SCAN, req_id=82, arg0=1, arg1=64, arg2=0, arg3=0x00))[2] == 0
+    assert (await send_cmd(dut, UART_OP_START_BER_SCAN, req_id=83))[2] == 0
+
+    for _ in range(300):
+        await ClockCycles(dut.clk, 10)
+        if ((int(dut.uo_out.value) >> 6) & 0x3) == 0x2:
+            break
+    else:
+        raise AssertionError("64-step BER scan did not terminate (scan_idx wraparound)")
+
+    st0 = await send_cmd(dut, UART_OP_READ_SCAN_STATUS, req_id=84, arg0=0)
+    assert st0[2] == 0 and st0[4] == 64, f"expected steps_done=64, got {st0}"
+    sp = await send_cmd(dut, UART_OP_READ_SCAN_2D, req_id=85, arg0=0xFF)
+    sf = await send_cmd(dut, UART_OP_READ_SCAN_2D, req_id=86, arg0=0xFE)
+    assert (sp[4] | (sp[5] << 8)) == 64 and (sf[3] | (sf[4] << 8)) == 0, f"unexpected 64-step BER totals: sp={sp} sf={sf}"
+    row15 = await send_cmd(dut, UART_OP_READ_SCAN_2D, req_id=87, arg0=15)
+    assert row15[2] == 0 and row15[3:7] == [1, 1, 1, 1], f"unexpected steps 60..63 counts: {row15}"
+
+    # 2. Mid-load active_lane switch must return ST_BAD_STATE (0x04); OP_HALT aborts load cleanly
+    assert (await send_cmd(dut, UART_OP_BEGIN_LOAD, req_id=88, arg0=2, arg1=0, arg2=0, arg3=0))[2] == 0
+    assert (await send_cmd(dut, UART_OP_WRITE_WORD, req_id=89, arg0=0, arg1=0, arg2=0, arg3=0))[2] == 0
+    blocked = await send_cmd(dut, UART_OP_SET_LANE_CFG, req_id=90, arg0=0, arg1=0x01, arg2=0xFF, arg3=0x00)
+    assert blocked[2] == 0x04, f"expected ST_BAD_STATE on mid-load lane switch, got {blocked}"
+    assert (await send_cmd(dut, UART_OP_HALT, req_id=91, arg0=0))[2] == 0
+    unlocked = await send_cmd(dut, UART_OP_SET_LANE_CFG, req_id=92, arg0=0, arg1=0x01, arg2=0xFF, arg3=0x00)
+    assert unlocked[2] == 0, f"expected ST_OK after OP_HALT load abort, got {unlocked}"
+
+    # 3. Internal crossbar virt_bus must enforce cfg_lane0_mask / cfg_lane1_mask
+    assert (await send_cmd(dut, UART_OP_SET_LANE_CFG, req_id=93, arg0=0, arg1=0x00, arg2=0x00, arg3=0x00))[2] == 0
+    assert (await send_cmd(dut, UART_OP_SET_LANE_CFG, req_id=94, arg0=1, arg1=0x01, arg2=0x00, arg3=0x00))[2] == 0
+    assert (await load_program(dut, [0x1000, 0x2001, 0x3004, 0x4000, 0xA000]))[2] == 0
+    dut.uio_in.value = 0x00
+    assert (await send_cmd(dut, UART_OP_START, req_id=95, arg0=0))[2] == 0
+    assert (await wait_halted_or_fault(dut)) == 2
+    st_unmasked = await send_cmd(dut, UART_OP_READ_STATUS, req_id=96)
+    assert st_unmasked[5] == 0x01, f"expected masked virt_bus[0] pull-up 1, got sample_reg=0x{st_unmasked[5]:02x}"
+
+    assert (await send_cmd(dut, UART_OP_SET_LANE_CFG, req_id=97, arg0=0, arg1=0x00, arg2=0x01, arg3=0x00))[2] == 0
+    assert (await send_cmd(dut, UART_OP_START, req_id=98, arg0=0))[2] == 0
+    assert (await wait_halted_or_fault(dut)) == 2
+    st_masked = await send_cmd(dut, UART_OP_READ_STATUS, req_id=99)
+    assert st_masked[5] == 0x00, f"expected unmasked virt_bus[0] driven 0, got sample_reg=0x{st_masked[5]:02x}"
+
+    # 4. Async second-lane start must not wipe LA entries captured while first lane is still ENG_RUN
+    assert (await send_cmd(dut, UART_OP_SET_LANE_CFG, req_id=100, arg0=0, arg1=0x04, arg2=0x01, arg3=0x02))[2] == 0
+    assert (await send_cmd(dut, UART_OP_SET_LANE_CFG, req_id=101, arg0=1, arg1=0x00, arg2=0x00, arg3=0x00))[2] == 0
+    assert (await load_program(dut, [0x2001, 0x1000, 0x1001, 0x3BB8, 0xA000]))[2] == 0  # WAIT 3000 so Lane 0 stays ENG_RUN
+    assert (await send_cmd(dut, UART_OP_SET_LANE_CFG, req_id=102, arg0=0, arg1=0x05, arg2=0x01, arg3=0x02))[2] == 0
+    assert (await load_program(dut, [0x2002, 0x1000, 0x1002, 0xA000]))[2] == 0
+    dut.uio_in.value = 0xFF
+    assert (await send_cmd(dut, UART_OP_START_DUAL, req_id=103, arg0=1))[2] == 0
+    assert ((int(dut.uo_out.value) >> 3) & 0x3) == 1, "Lane 0 must still be running before async Lane 1 launch"
+    assert (await send_cmd(dut, UART_OP_START_DUAL, req_id=104, arg0=2))[2] == 0
+    for _ in range(1000):
+        await ClockCycles(dut.clk, 10)
+        if ((int(dut.uo_out.value) >> 1) & 1) == 0:
+            break
+    else:
+        raise AssertionError("Dual async LA test did not complete")
+    lcfg3 = await send_cmd(dut, UART_OP_SET_LANE_CFG, req_id=105, arg0=3)
+    la_count = lcfg3[3] & 0x3F
+    assert la_count >= 4, f"expected >= 4 preserved LA entries across async launch, got {la_count}"
+    pins_seen = []
+    for wi in range((la_count + 1) // 2):
+        w = await send_cmd(dut, UART_OP_READ_SCAN_2D, req_id=106 + wi, arg0=wi)
+        word_val = w[3] | (w[4] << 8) | (w[5] << 16) | (w[6] << 24)
+        for slot in range(2):
+            if len(pins_seen) < la_count:
+                pins_seen.append(((word_val >> (slot * 16)) >> 8) & 0xFF)
+    assert any((p & 0x01) == 0 for p in pins_seen), f"Lane 0 bit-0 transition lost on async launch: {[hex(x) for x in pins_seen]}"
+    assert any((p & 0x02) == 0 for p in pins_seen), f"Lane 1 bit-1 transition missing: {[hex(x) for x in pins_seen]}"
+
+
 
 

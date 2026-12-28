@@ -161,7 +161,8 @@ module tt_um_harjag_21_timing_explorer #(
   reg        scan_active, scan_done, scan_pass_mode;
   reg        ber_target_lane;
   reg [7:0]  scan_param_start_lsb, scan_param_step, scan_expected;
-  reg [5:0]  scan_num_steps, scan_idx, scan_pass_cnt, scan_fail_cnt;
+  reg [5:0]  scan_num_steps, scan_pass_cnt, scan_fail_cnt;
+  reg [6:0]  scan_idx;
   reg [7:0]  ber_repeats, ber_rep_idx;
   reg [6:0]  ber_steps;
   reg [3:0]  ber_y_start_hi;
@@ -240,9 +241,9 @@ module tt_um_harjag_21_timing_explorer #(
     for (b = 0; b < 8; b = b + 1) begin : g_xbar
       wire l0_oe = uio_oe_0[b] & cfg_lane0_mask[b];
       wire l1_oe = uio_oe_1[b] & cfg_lane1_mask[b];
-      assign virt_bus[b]     = (uio_oe_0[b] && uio_oe_1[b]) ? (uio_out_0[b] & uio_out_1[b]) :
-                               uio_oe_0[b] ? uio_out_0[b] :
-                               uio_oe_1[b] ? uio_out_1[b] : 1'b1;
+      assign virt_bus[b]     = (l0_oe && l1_oe) ? (uio_out_0[b] & uio_out_1[b]) :
+                               l0_oe ? uio_out_0[b] :
+                               l1_oe ? uio_out_1[b] : 1'b1;
       assign lane0_uio_in[b] = cfg_loopback_mask[b] ? virt_bus[b] : uio_in[b];
       assign lane1_uio_in[b] = cfg_loopback_mask[b] ? virt_bus[b] : uio_in[b];
       assign uio_oe[b]       = l0_oe | l1_oe;
@@ -265,7 +266,7 @@ module tt_um_harjag_21_timing_explorer #(
                                (scan_pass_mode
                                  ? ((scan_eval_evcnt != 4'd0) && (scan_eval_tag == scan_expected))
                                  : (scan_eval_samp == scan_expected));
-  wire [5:0] scan_idx_next     = scan_idx + 6'd1;
+  wire [6:0] scan_idx_next     = scan_idx + 7'd1;
   wire [4:0] scan2_x_idx_next  = scan2_x_idx + 5'd1;
   wire [7:0] ber_rep_idx_next  = ber_rep_idx + 8'd1;
   wire       scan_wait_done    = (eng_state_0 != ENG_RUN) &&
@@ -637,7 +638,7 @@ module tt_um_harjag_21_timing_explorer #(
       scan_param_step   <= 8'd0;
       scan_expected     <= 8'h00;
       scan_num_steps    <= 6'd0;
-      scan_idx          <= 6'd0;
+      scan_idx          <= 7'd0;
       scan_pass_cnt     <= 6'd0;
       scan_fail_cnt     <= 6'd0;
       ber_repeats       <= 8'd0;
@@ -691,7 +692,7 @@ module tt_um_harjag_21_timing_explorer #(
 
       // Hardware 32-entry logic analyzer aliasing scan2_grid[0:15] during single/dual non-scan runs
       if (la_capture_active) begin
-        if (cmd_start_0 || cmd_start_1) begin
+        if ((cmd_start_0 || cmd_start_1) && (eng_state_0 != ENG_RUN) && (eng_state_1 != ENG_RUN)) begin
           for (i = 0; i < 16; i = i + 1) begin
             scan2_grid[i] <= 32'd0;
           end
@@ -764,7 +765,7 @@ module tt_um_harjag_21_timing_explorer #(
                 end
                 if (!first_fail_valid) begin
                   first_fail_valid       <= 1'b1;
-                  first_fail_idx         <= scan_idx;
+                  first_fail_idx         <= scan_idx[5:0];
                   first_fail_param       <= scan_cur_param;
                   first_fail_x_idx       <= (scan_mode == SCAN_MODE_2D) ? scan2_x_idx[3:0] : 4'd0;
                   first_fail_param2      <= (scan_mode == SCAN_MODE_2D) ? scan2_cur_x : 12'd0;
@@ -783,7 +784,7 @@ module tt_um_harjag_21_timing_explorer #(
                   scan_state  <= SCAN_LAUNCH;
                 end else begin
                   ber_rep_idx <= 8'd0;
-                  if ({1'b0, scan_idx_next} < ber_steps) begin
+                  if (scan_idx_next < ber_steps) begin
                     scan_idx       <= scan_idx_next;
                     scan_cur_param <= scan_cur_param + {4'd0, scan_param_step};
                     scan_state     <= SCAN_LAUNCH;
@@ -795,12 +796,12 @@ module tt_um_harjag_21_timing_explorer #(
                     scan_state  <= SCAN_IDLE;
                   end
                 end
-              end else if (scan_idx_next < scan_num_steps) begin
+              end else if (scan_idx_next < {1'b0, scan_num_steps}) begin
                 scan_idx       <= scan_idx_next;
                 scan_cur_param <= scan_cur_param + {4'd0, scan_param_step};
                 scan_state     <= SCAN_LAUNCH;
               end else if ((scan_mode == SCAN_MODE_2D) && (scan2_x_idx_next < scan2_nx)) begin
-                scan_idx       <= 6'd0;
+                scan_idx       <= 7'd0;
                 scan_cur_param <= scan_y_start;
                 scan2_x_idx    <= scan2_x_idx_next;
                 scan2_cur_x    <= scan2_cur_x + {4'd0, scan2_x_step};
@@ -991,7 +992,8 @@ module tt_um_harjag_21_timing_explorer #(
             end
 
             OP_HALT: begin
-              cmd_status <= ST_OK;
+              cmd_status  <= ST_OK;
+              load_active <= 1'b0;
               if (scan_active) begin
                 cmd_halt_0  <= 1'b1;
                 cmd_halt_1  <= 1'b1;
@@ -1092,7 +1094,7 @@ module tt_um_harjag_21_timing_explorer #(
                 scan_mode         <= SCAN_MODE_1D;
                 scan2_x_idx       <= 5'd0;
                 scan_done         <= 1'b0;
-                scan_idx          <= 6'd0;
+                scan_idx          <= 7'd0;
                 scan_pass_cnt     <= 6'd0;
                 scan_fail_cnt     <= 6'd0;
                 scan_pass_bitmap  <= 32'd0;
@@ -1120,7 +1122,7 @@ module tt_um_harjag_21_timing_explorer #(
               cmd_status <= ST_OK;
               if (req_arg0 == 8'd0) begin
                 resp_d0 <= {6'd0, scan_done, scan_active};
-                resp_d1 <= {2'd0, scan_idx};
+                resp_d1 <= {1'b0, scan_idx};
                 resp_d2 <= {2'd0, scan_pass_cnt};
                 resp_d3 <= {2'd0, scan_fail_cnt};
               end else begin
@@ -1230,7 +1232,7 @@ module tt_um_harjag_21_timing_explorer #(
                 scan_state        <= SCAN_LAUNCH;
                 scan_active       <= 1'b1;
                 scan_done         <= 1'b0;
-                scan_idx          <= 6'd0;
+                scan_idx          <= 7'd0;
                 scan_pass_cnt     <= 6'd0;
                 scan_fail_cnt     <= 6'd0;
                 scan_pass_bitmap  <= 32'd0;
@@ -1284,7 +1286,7 @@ module tt_um_harjag_21_timing_explorer #(
 
             OP_SET_LANE_CFG: begin
               if (req_arg0 == 8'd0) begin
-                if ((eng_state_0 == ENG_RUN) || (eng_state_1 == ENG_RUN) || scan_active) begin
+                if ((eng_state_0 == ENG_RUN) || (eng_state_1 == ENG_RUN) || scan_active || load_active) begin
                   cmd_status <= ST_BAD_STATE;
                 end else begin
                   cmd_status           <= ST_OK;
@@ -1386,7 +1388,7 @@ module tt_um_harjag_21_timing_explorer #(
                 scan_state        <= SCAN_LAUNCH;
                 scan_active       <= 1'b1;
                 scan_done         <= 1'b0;
-                scan_idx          <= 6'd0;
+                scan_idx          <= 7'd0;
                 ber_rep_idx       <= 8'd0;
                 scan_pass_cnt     <= 6'd0;
                 scan_fail_cnt     <= 6'd0;
