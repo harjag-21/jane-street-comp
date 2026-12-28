@@ -1485,7 +1485,7 @@ module sim_explorer_tb;
       end else if (cmd_ch == "w") begin
         if ($fscanf(32'h8000_0000, "%d", arg_a) == 1) begin
           arg_b = 0;
-          while ((arg_b < arg_a) && (uo_out[4:3] != 2'd2) && (uo_out[4:3] != 2'd3)) begin
+          while ((arg_b < arg_a) && (uo_out[1] == 1'b1)) begin
             @(posedge clk);
             arg_b = arg_b + 1;
           end

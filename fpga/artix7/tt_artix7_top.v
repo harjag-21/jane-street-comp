@@ -31,7 +31,12 @@ module tt_artix7_top #(
   end
 
   wire clk_50mhz_buf;
-`ifdef XILINX_SYNTH
+`ifdef SYNTHESIS
+`define TT_USE_XILINX_BUFG 1
+`elsif XILINX_SYNTH
+`define TT_USE_XILINX_BUFG 1
+`endif
+`ifdef TT_USE_XILINX_BUFG
   BUFG u_clk50_bufg (
       .I(clk_50mhz),
       .O(clk_50mhz_buf)
@@ -39,6 +44,17 @@ module tt_artix7_top #(
 `else
   assign clk_50mhz_buf = clk_50mhz;
 `endif
+`undef TT_USE_XILINX_BUFG
+
+  reg [1:0] rst_sync_n = 2'b00;
+  always @(posedge clk_50mhz_buf or negedge rst_btn_n) begin
+    if (!rst_btn_n) begin
+      rst_sync_n <= 2'b00;
+    end else begin
+      rst_sync_n <= {rst_sync_n[0], 1'b1};
+    end
+  end
+  wire core_rst_n = rst_sync_n[1];
 
   wire [7:0] uio_in;
   wire [7:0] uio_out;
@@ -67,7 +83,7 @@ module tt_artix7_top #(
       .uio_oe (uio_oe),
       .ena    (1'b1),
       .clk    (clk_50mhz_buf),
-      .rst_n  (rst_btn_n)
+      .rst_n  (core_rst_n)
   );
 endmodule
 `default_nettype wire

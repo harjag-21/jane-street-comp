@@ -1108,6 +1108,134 @@ class TimingExplorerTests(unittest.TestCase):
         for key in ("setup_vio", "hold_vio", "route_drc", "magic_drc", "lvs_error", "antenna_nets", "power_grid_vio"):
             self.assertEqual(v3_sig["violations"][key], 0, msg=f"unexpected {key} violation in v3 metrics")
 
+    def test_v3_audit_fixes_rtl_verifier_replay_and_la(self) -> None:
+        from tools.protocol_asm import (
+            UART_OP_BEGIN_LOAD,
+            UART_OP_HALT,
+            UART_OP_SET_LANE_CFG,
+            UART_OP_WRITE_WORD,
+        )
+
+        # 1. Live RTL checks: ber_steps=64, mid-load lane-switch guard + OP_HALT abort, virt_bus lane masking
+        with IcarusSimTransport() as transport:
+            transport.reset(1)
+            client = ProtocolClient(transport)
+
+            client.load_program([0x0000, 0xA000])
+            ber64 = client.run_ber_scan(param_start=0, param_step=1, num_steps=64, repeats=1, expected_val=0x00)
+            self.assertEqual(ber64["total_pass"], 64)
+            self.assertEqual(ber64["total_fail"], 0)
+            self.assertEqual(len(ber64["points"]), 64)
+            self.assertEqual(client.read_scan_status()["steps_done"], 64)
+
+            st_beg, _ = client.command(UART_OP_BEGIN_LOAD, 2, 0, 0, 0)
+            self.assertEqual(st_beg, 0)
+            st_wr, _ = client.command(UART_OP_WRITE_WORD, 0, 0, 0, 0)
+            self.assertEqual(st_wr, 0)
+            st_blk, _ = client.command(UART_OP_SET_LANE_CFG, 0, 0x01, 0xFF, 0x00)
+            self.assertEqual(st_blk, 0x04)
+            st_hlt, _ = client.command(UART_OP_HALT, 0, 0, 0, 0)
+            self.assertEqual(st_hlt, 0)
+            st_ok, _ = client.command(UART_OP_SET_LANE_CFG, 0, 0x01, 0xFF, 0x00)
+            self.assertEqual(st_ok, 0)
+
+            client.set_lane_cfg(active_lane=0, lane0_mask=0x00, lane1_mask=0x00, loopback_mask=0x01)
+            client.load_program([0x1000, 0x2001, 0x3004, 0x4000, 0xA000])
+            self.assertEqual(client.run_trial(0)["sample_reg"], 0x01)
+            client.set_lane_cfg(active_lane=0, lane0_mask=0x01, lane1_mask=0x00, loopback_mask=0x01)
+            self.assertEqual(client.run_trial(0)["sample_reg"], 0x00)
+
+            # 2. Pre-load safety gate blocks illegal opcode before sending UART frames
+            frames_before = client.uart_frames_sent
+            with self.assertRaises(ProtocolError):
+                client.load_program([0xF000], verify=True)
+            self.assertEqual(client.uart_frames_sent, frames_before)
+
+        # 3. Verifier: active-high OD on final fallthrough word + truncated nested 200x200 loop with budget
+        od_ft = verify_program_safety([insn("OE", 0x01), insn("OUT", 0x01)], open_drain_pins=(0,))
+        self.assertEqual(od_ft["verdict"], "UNSAFE")
+        self.assertGreater(len(od_ft["open_drain_violations"]), 0)
+
+        nested_prog = assemble([
+            "SETCOUNT 1, 200",
+            "outer:",
+            "SETCOUNT 0, 200",
+            "inner:",
+            "NOP",
+            "LOOP 0, inner",
+            "LOOP 1, outer",
+            "HALT 0",
+        ])
+        self.assertEqual(verify_program_safety(nested_prog, cycle_budget=0)["verdict"], "UNSAFE")
+        nested_ok = verify_program_safety(nested_prog, cycle_budget=50000)
+        self.assertEqual(nested_ok["verdict"], "SAFE_WITH_BUDGET")
+
+        # 4. rx_lsb support in predict_dynamic_contract / check_timing_contract
+        lsb_prog = [insn("SAMPLE", 0)] * 8 + [insn("HALT", 0)]
+        bits_lsb = [1, 0, 1, 1, 0, 0, 0, 1]  # LSB first -> 0x8D
+        pred = predict_dynamic_contract(lsb_prog, 0, sample_bits=bits_lsb, rx_lsb=True)
+        self.assertEqual(pred["sample_reg"], 0x8D)
+        chk = check_timing_contract(
+            lsb_prog,
+            0,
+            observed_cycles=pred["total_cycles"],
+            observed_events=[],
+            sample_bits=bits_lsb,
+            rx_lsb=True,
+        )
+        self.assertTrue(chk["contract_ok"], chk["errors"])
+
+        # 5. replay_records validates contract_ok strictly
+        from tools.protocol_asm import program_checksums
+
+        spi_words = build_spi_mode0_program(0x55)
+        crc, sum8 = program_checksums(spi_words)
+        bad_contract_trace = [
+            {
+                "type": "metadata",
+                "protocol": "spi_mode0",
+                "mosi_byte": 0x55,
+                "expected_miso": 0xAA,
+            },
+            {
+                "type": "program",
+                "length": len(spi_words),
+                "crc8": crc,
+                "sum8": sum8,
+                "words_hex": [f"0x{w:04x}" for w in spi_words],
+            },
+            {
+                "type": "trial",
+                "run_param": 2,
+                "low_cycles": 4,
+                "sample_reg": 0xAA,
+                "eng_state": "ENG_HALTED",
+                "cycle_cnt": 999,
+                "events": [],
+                "passed": False,
+            },
+        ]
+        rep_ok = replay_records(bad_contract_trace)
+        self.assertEqual(rep_ok["boundary"]["status"], "all_fail_unbracketed")
+        tampered = [dict(r) for r in bad_contract_trace]
+        tampered[2]["passed"] = True
+        with self.assertRaises(ProtocolError):
+            replay_records(tampered)
+
+        # 6. render_la_capture_markdown flags delta==255 RLE saturation
+        sat_md = render_la_capture_markdown(
+            {
+                "count": 2,
+                "overflow": False,
+                "entries": [
+                    {"idx": 0, "delta": 0, "ts_cycles": 0, "pins": 0xFF},
+                    {"idx": 1, "delta": 255, "ts_cycles": 256, "pins": 0xFE},
+                ],
+            }
+        )
+        self.assertIn("delta_saturated=True", sat_md)
+        self.assertIn("saturated the 8-bit RLE delta counter", sat_md)
+
 
 if __name__ == "__main__":
     unittest.main()

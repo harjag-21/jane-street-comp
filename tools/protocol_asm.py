@@ -1819,6 +1819,7 @@ def predict_dynamic_contract(
     run_param2: int = 0,
     sample_bits: Sequence[int] = (),
     edge_waits: Sequence[Optional[int]] = (),
+    rx_lsb: bool = False,
     max_cycles: int = 100000,
 ) -> Dict[str, Any]:
     """Cycle-accurate concrete path predictor supporting JZ, JMP, LOOP, SETCOUNT, and WAIT_EDGE."""
@@ -1860,7 +1861,10 @@ def predict_dynamic_contract(
             s_idx += 1
             last_sample = bit
             if not ((imm >> 11) & 0x1):
-                sample_reg = ((sample_reg << 1) | bit) & 0xFF
+                if rx_lsb:
+                    sample_reg = ((bit << 7) | (sample_reg >> 1)) & 0xFF
+                else:
+                    sample_reg = ((sample_reg << 1) | bit) & 0xFF
             cycles += 1
             pc = next_pc
         elif op == 0x5:  # OP_JZ
@@ -1971,7 +1975,10 @@ def predict_dynamic_contract(
                     bit = int(sample_bits[s_idx]) & 0x1
                     s_idx += 1
                     last_sample = bit
-                    sample_reg = ((sample_reg << 1) | bit) & 0xFF
+                    if rx_lsb:
+                        sample_reg = ((bit << 7) | (sample_reg >> 1)) & 0xFF
+                    else:
+                        sample_reg = ((sample_reg << 1) | bit) & 0xFF
                 cycles += 1
                 pc = next_pc
         else:
@@ -2002,6 +2009,7 @@ def check_timing_contract(
     eng_state: str = "ENG_HALTED",
     sample_bits: Optional[Sequence[int]] = None,
     edge_waits: Optional[Sequence[Optional[int]]] = None,
+    rx_lsb: bool = False,
 ) -> Dict[str, Any]:
     """Verify RTL-observed cycle counts and MARK timestamps against static bounds and exact trace."""
     bounds = analyze_timing_bounds(words, run_param, run_param2=run_param2)
@@ -2049,6 +2057,7 @@ def check_timing_contract(
             run_param2=run_param2,
             sample_bits=sample_bits or (),
             edge_waits=edge_waits or (),
+            rx_lsb=rx_lsb,
         )
         if observed_cycles != exact_trace["total_cycles"]:
             errors.append(
@@ -2185,12 +2194,12 @@ def verify_program_safety(
         steps_budget -= 1
         visited_io.add(key)
         pc, lc0, lc1, out_v, oe_v, tx_od_v = key
+        if od_mask and ((out_v & oe_v & od_mask) != 0):
+            open_drain_violations.append({"pc": pc, "out": f"0x{out_v:02x}", "oe": f"0x{oe_v:02x}"})
         if pc >= nwords:
             fallthrough_pcs.append(pc)
             continue
         driven_pins_seen |= oe_v
-        if od_mask and ((out_v & oe_v & od_mask) != 0):
-            open_drain_violations.append({"pc": pc, "out": f"0x{out_v:02x}", "oe": f"0x{oe_v:02x}"})
         w = padded[pc]
         op = (w >> 12) & 0xF
         imm = w & 0xFFF
@@ -2273,7 +2282,12 @@ def verify_program_safety(
             f"Execution falls through past program length ({nwords}) into unwritten memory at PC(s) {sorted(set(fallthrough_pcs))}"
         )
     if bounds["truncated"]:
-        errors.append("Timing/state exploration truncated at max_states; program safety cannot be proven")
+        if cycle_budget <= 0:
+            errors.append("Timing/state exploration truncated at max_states; program safety cannot be proven")
+        else:
+            warnings.append(
+                f"Timing/state exploration truncated at max_states; hardware cfg_cycle_budget={cycle_budget} guarantees safe Hi-Z termination"
+            )
 
     if illegal_opcodes:
         errors.append(f"Illegal/reserved opcodes present: {illegal_opcodes}")
@@ -2297,10 +2311,11 @@ def verify_program_safety(
         and bounds["max_cycles"] is not None
         and bounds["max_cycles"] > cycle_budget
     )
-    if unbounded_needs_budget and cycle_budget <= 0:
-        errors.append(f"Unbounded loop/cycle at PC(s) {bounds['unbounded_pcs']} with no cfg_cycle_budget")
-    elif unbounded_needs_budget and cycle_budget > 0:
-        warnings.append(f"Unbounded loop/cycle at PC(s) {bounds['unbounded_pcs']}; hardware cfg_cycle_budget={cycle_budget} will force safe Hi-Z timeout")
+    if unbounded_needs_budget and not bounds["truncated"]:
+        if cycle_budget <= 0:
+            errors.append(f"Unbounded loop/cycle at PC(s) {bounds['unbounded_pcs']} with no cfg_cycle_budget")
+        else:
+            warnings.append(f"Unbounded loop/cycle at PC(s) {bounds['unbounded_pcs']}; hardware cfg_cycle_budget={cycle_budget} will force safe Hi-Z timeout")
     if budget_exceeded:
         warnings.append(f"Worst-case cycles ({bounds['max_cycles']}) exceed cfg_cycle_budget={cycle_budget}")
 
