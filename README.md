@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://harjag-21.github.io/jane-street-comp/">
-    <img src="https://harjag-21.github.io/jane-street-comp/gds_render.png" alt="Hardened IHP SG13CMOS5L 8x4 GDS Render (click for interactive 3D viewer)" width="760">
+    <img src="assets/gds_render_preview.jpg" alt="Hardened IHP SG13CMOS5L 8x4 GDS Render (click for interactive 3D viewer)" width="760">
   </a>
 </p>
 
@@ -18,12 +18,12 @@
 
 ```mermaid
 flowchart LR
-    Host["Host PC / MCU\n(ProtocolDSL + CLI)"] -->|"UART 8N1 CRC-8/07\nui_in[0] / uo_out[0]"| Ctrl["Control FSM\n0x10..0x27\n(src/project.v)"]
-    Ctrl --> L0["Lane 0 Sequencer\n64x16 | 8B TX FIFO\nCRC-8/16/Par + LFSR"]
-    Ctrl --> L1["Lane 1 Sequencer\n64x16 | 8B TX FIFO\nCRC-8/16/Par + LFSR"]
-    Ctrl --> Scan["Autonomous Scanner\n1D (32) | 2D (16x32)\nBER (64x255) | 32-entry LA"]
-    L0 <-->|"1B Mailbox +\nPeer Trigger"| L1
-    L0 --> Xbar["Wired-AND Crossbar\ncfg_lane0/1_mask + loopback"]
+    Host["Host PC / MCU<br/>(ProtocolDSL + CLI)"] -->|"UART 8N1 CRC-8/07<br/>ui_in[0] / uo_out[0]"| Ctrl["Control FSM<br/>0x10..0x27<br/>(src/project.v)"]
+    Ctrl --> L0["Lane 0 Sequencer<br/>64x16 | 8B TX FIFO<br/>CRC-8/16/Par + LFSR"]
+    Ctrl --> L1["Lane 1 Sequencer<br/>64x16 | 8B TX FIFO<br/>CRC-8/16/Par + LFSR"]
+    Ctrl --> Scan["Autonomous Scanner<br/>1D (32) | 2D (16x32)<br/>BER (64x255) | 32-entry LA"]
+    L0 <-->|"1B Mailbox +<br/>Peer Trigger"| L1
+    L0 --> Xbar["Wired-AND Crossbar<br/>cfg_lane0/1_mask + loopback"]
     L1 --> Xbar
     Xbar --> Pins["uio[7:0]"]
     Xbar --> Scan
@@ -51,15 +51,15 @@ flowchart LR
 
 | Group | Verified Configurations | Key Hardware Features |
 |---|---|---|
-| **Core & v2/v3 (`15`)** | `UART TX` (1B/multi), `UART RX` (2D eye), `SPI Mode 0/1/2/3`, `SPI Target Responder`, `SPI Flash Target` (`JEDEC 0x9F`), `I²C Controller` (100k / 385k Fast + stretch), `I²C Target Addr`, `IEEE 1149.1 JTAG`, `ARM SWD`, `PS/2 RX`, `1-Wire`, `CRC-8 TX` | `LD_TX`/`LD_TX_OD`/`SHIFT_TX`, `WAIT_PARAM`/`WAIT_PARAM2`, `WAIT_EDGE`, `WAIT_EDGE_GUARD`, `CMP_EQ`, `CRC-8` |
-| **Post-Fab Stretch (`7`, frozen `v3.1-final`)** | **`USB 1.1 LS`** (`1.515 Mbps`, dual-lane `D+/D-`, NRZI, bit-stuff, `CRC-5` res `0x0C`, `SE0=66 cyc`, `J=33 cyc`), **`CAN 2.0A`** (`1.000 Mbps`, strict OD, 5-bit stuff, `CRC-15=0x77D3`, `ACK`), **`IEEE 802.3 MDIO`** (`2.50 MHz`, 32b pre, Hi-Z `TA`), **`Philips I2S`** (`6.25 MHz`, 1-BCLK `WS` delay), **`WS2812B`** (`T0H=400ns`, `T1H=800ns`, `50 µs` reset), **`Quad-SPI`** (4-wide nibble TX/RX), **`SPI + CRC-16-CCITT`** (`0x5349`, res `0x0000`) | `OP_START_DUAL(3)`, `LD_TX_FIFO(od=1)`, `uio[7]` scratch loopback, dual `CRC_TO_TX_HI` — **0 bytes changed in `src/` or `info.yaml`** |
+| **Core & v2/v3 (`15`)** | `UART TX` (1B/multi), `UART RX` (2D eye), `SPI Mode 0/1/2/3`, `SPI Target Responder`, `SPI Flash Target` (`JEDEC 0x9F`), `I²C Controller` (100k / 385k Fast + stretch), `I²C Target Addr`, `IEEE 1149.1 JTAG`, `ARM SWD`, `PS/2 RX`, `1-Wire`, `CRC-8 TX` | On-chip `LD_TX`/`LD_TX_OD`/`SHIFT_TX`, `WAIT_PARAM`/`WAIT_PARAM2`, `WAIT_EDGE`, `WAIT_EDGE_GUARD`, `CMP_EQ`, **HW `CRC-8`** |
+| **Post-Fab Stretch (`7`, frozen `v3.1-final`)** | **`USB 1.1 LS`** (`1.515 Mbps`, dual-lane `D+/D-`, `CRC-5` res `0x0C`, `SE0=66 cyc`, `J=33 cyc`), **`CAN 2.0A`** (`1.000 Mbps`, strict OD, `CRC-15=0x77D3`, live `ACK`), **`IEEE 802.3 MDIO`** (`2.50 MHz`, 32b pre, Hi-Z `TA`), **`Philips I2S`** (`6.25 MHz`, 1-BCLK `WS` delay), **`WS2812B`** (`T0H=400ns`, `T1H=800ns`, `50 µs` reset), **`Quad-SPI`** (4-wide nibble TX/RX), **`SPI + HW CRC-16-CCITT`** (`0x5349`, res `0x0000`) | On-chip `OP_START_DUAL(3)`, `LD_TX_FIFO(od=1)`, dual `CRC_TO_TX_HI` (**HW `CRC-16`**), `uio[7]` driven scratch loopback (`WS2812B`). *Note:* `USB LS` NRZI/6-bit stuff/`CRC-5` & `CAN 2.0A` 5-bit stuff/`CRC-15` are **host-compiled into the TX FIFO** and streamed cycle-exact by the ASIC. **0 bytes changed in `src/` or `info.yaml`.** |
 
 ## Declarative `ProtocolDSL` (`tools/protocol_dsl.py`)
 
 Write readable protocol builders that compile straight to `64 × 16` machine words and run `verify_program_safety` + `analyze_timing_bounds` before touching UART:
 
 ```python
-from tools.protocol_dsl import ProtocolDSL, can_bit_stuff, can_crc15, pack_bits_msb
+from tools.protocol_dsl import ProtocolDSL, can_bit_stuff, pack_bits_msb
 
 # Build a 1.000 Mbps CAN 2.0A frame (strict open-drain enforced on every reachable path)
 dsl = ProtocolDSL("custom_od_tx", open_drain=(0,))

@@ -24,18 +24,18 @@ Instead of hardcoding UART, SPI, or I²C state machines, the chip pairs a CRC-8/
 
 ```mermaid
 flowchart LR
-    Host["Host PC / MCU\n(ProtocolDSL + CLI)"] -->|"UART 8N1 CRC-8/07\nui_in[0] / uo_out[0]\nui_in[4] FAST_BAUD"| Ctrl["Control FSM\n0x10..0x27\n(src/project.v)"]
-    Trig["EXT_TRIG\nui_in[3]"] -->|"2-FF sync"| L0
+    Host["Host PC / MCU<br/>(ProtocolDSL + CLI)"] -->|"UART 8N1 CRC-8/07<br/>ui_in[0] / uo_out[0]<br/>ui_in[4] FAST_BAUD"| Ctrl["Control FSM<br/>0x10..0x27<br/>(src/project.v)"]
+    Trig["EXT_TRIG<br/>ui_in[3]"] -->|"2-FF sync"| L0
     Trig -->|"2-FF sync"| L1
-    Ctrl --> L0["Lane 0 Sequencer\n64x16 IMEM | 8B TX FIFO\nCRC-8/16/Par + LFSR\n8-entry Event FIFO"]
-    Ctrl --> L1["Lane 1 Sequencer\n64x16 IMEM | 8B TX FIFO\nCRC-8/16/Par + LFSR\n8-entry Event FIFO"]
-    Ctrl --> Scan["Autonomous Scanner\n1D (32) | 2D (16x32)\nBER (64x255) | 32-entry LA"]
-    L0 <-->|"1B Mailbox +\nPeer Trigger"| L1
-    L0 --> Xbar["Per-Bit Wired-AND Crossbar\ncfg_lane0/1_mask + loopback"]
+    Ctrl --> L0["Lane 0 Sequencer<br/>64x16 IMEM | 8B TX FIFO<br/>CRC-8/16/Par + LFSR<br/>8-entry Event FIFO"]
+    Ctrl --> L1["Lane 1 Sequencer<br/>64x16 IMEM | 8B TX FIFO<br/>CRC-8/16/Par + LFSR<br/>8-entry Event FIFO"]
+    Ctrl --> Scan["Autonomous Scanner<br/>1D (32) | 2D (16x32)<br/>BER (64x255) | 32-entry LA"]
+    L0 <-->|"1B Mailbox +<br/>Peer Trigger"| L1
+    L0 --> Xbar["Per-Bit Wired-AND Crossbar<br/>cfg_lane0/1_mask + loopback"]
     L1 --> Xbar
-    Xbar --> Pins["Tiny Tapeout Pads\nuio[7:0]"]
+    Xbar --> Pins["Tiny Tapeout Pads<br/>uio[7:0]"]
     Xbar --> Scan
-    Scan --> Status["Live Telemetry\nuo_out[7:1]"]
+    Scan --> Status["Live Telemetry<br/>uo_out[7:1]"]
 ```
 
 ### Design Choices & CMOS5L Trade-Offs
@@ -113,13 +113,13 @@ All **22** configurations execute on the exact same frozen `79841eb` RTL. Config
 | 13 | `PS/2 Keyboard RX` | Target / monitor | `WAIT_EDGE`, `SAMPLE` | `host_suites` (`ps2`) |
 | 14 | `1-Wire` (DS18B20-style) | Controller, open-drain | `OE`, `WAIT_PARAM`, `SAMPLE` | `host_suites` (`onewire`) |
 | 15 | `CRC-8 Framed TX` | Controller w/ HW CRC-8 | `TX FIFO`, `CRC_TO_TX_LO` | `host_suites` (`crc8-tx`) |
-| **16** | **`USB 1.1 LS OUT Token`** *(post-fab)* | **Dual-lane `D+/D-` (`1.515 Mbps`, `+1.01%`)** | **`OP_START_DUAL(3)`, NRZI, bit-stuff, `CRC-5`, `SE0+J`** | **`tb_postfab_protocols.v` (`23w/lane`, 33 stuffed bits, res `0x0C`, `66/33 cyc`)** |
-| **17** | **`CAN 2.0A Standard Frame`** *(post-fab)* | **TX, strict OD (`1.000 Mbps`)** | **`LD_TX_FIFO(od=1)`, 5-bit stuff, `CRC-15`, `ACK`** | **`tb_postfab_protocols.v` (`29w`, `CRC=0x77D3`, `0` OD vio)** |
-| **18** | **`IEEE 802.3 MDIO Read`** *(post-fab)* | **Clause 22 (`2.50 MHz MDC`)** | **32b preamble, Hi-Z `TA`, `OUT_SAMPLE`** | **`tb_postfab_protocols.v` (`44w`, `0x18A2 -> 0x5A3C`)** |
+| **16** | **`USB 1.1 LS OUT Token`** *(post-fab)* | **Dual-lane `D+/D-` (`1.515 Mbps`, `+1.01%`)** | **On-chip `OP_START_DUAL(3)`, TX FIFO, `SE0+J`; host-compiled NRZI/6b stuff/`CRC-5`** | **`tb_postfab_protocols.v` (`23w/lane`, 33 stuffed bits, res `0x0C`, `66/33 cyc`)** |
+| **17** | **`CAN 2.0A Standard Frame`** *(post-fab)* | **TX, strict OD (`1.000 Mbps`)** | **On-chip `LD_TX_FIFO(od=1)`, live `ACK`/EOF; host-compiled 5b stuff/`CRC-15`** | **`tb_postfab_protocols.v` (`29w`, `CRC=0x77D3`, `0` OD vio)** |
+| **18** | **`IEEE 802.3 MDIO Read`** *(post-fab)* | **Clause 22 (`2.50 MHz MDC`)** | **32b preamble, Hi-Z `TA` *(bit-1 error flag unchecked)*, `OUT_SAMPLE`** | **`tb_postfab_protocols.v` (`44w`, `0x18A2 -> 0x5A3C`)** |
 | **19** | **`Philips I2S Stereo TX`** *(post-fab)* | **16-bit (`6.25 MHz BCLK`)** | **4B FIFO, 1-BCLK `WS` delay** | **`tb_postfab_protocols.v` (`30w`, `L=0x1234, R=0xABCD`)** |
-| **20** | **`WS2812B 1-Wire RGB LED`** *(post-fab)* | **Self-clocked GRB + `50 µs` reset** | **`uio[7]` internal scratch loopback** | **`tb_postfab_protocols.v` (`22w`, `T0H=400ns, T1H=800ns`)** |
+| **20** | **`WS2812B 1-Wire RGB LED`** *(post-fab)* | **Self-clocked GRB + `50 µs` reset** | **Actively driven `uio[7]` scratch loopback (`oe=1`) for `SHIFT_TX -> SAMPLE -> JZ`** | **`tb_postfab_protocols.v` (`22w`, `T0H=400ns, T1H=800ns`)** |
 | **21** | **`Quad-SPI 4-Bit Nibble`** *(post-fab)* | **4-wide bidir (`12.50 MHz`)** | **Nibble `OUT`, `OE` turn, 4-pin `SAMPLE`** | **`tb_postfab_protocols.v` (`33w`, `TX=0xA5, RX=0xC9`)** |
-| **22** | **`SPI + HW CRC-16-CCITT`** *(post-fab)* | **Controller (`poly=0x1021`)** | **Dual `CRC_TO_TX_HI`, `TX FIFO`** | **`tb_postfab_protocols.v` (`25w`, `CRC=0x5349`, res `0x0000`)** |
+| **22** | **`SPI + HW CRC-16-CCITT`** *(post-fab)* | **Controller (`poly=0x1021`)** | **On-chip HW `CRC-16` (`cfg_crc_mode=2`), dual `CRC_TO_TX_HI`, `TX FIFO`** | **`tb_postfab_protocols.v` (`25w`, `CRC=0x5349`, res `0x0000`)** |
 
 ---
 

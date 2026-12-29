@@ -49,7 +49,7 @@ On `https://github.com/harjag-21/jane-street-comp`, **`master` (`v3.1-final`, me
 
 ## 2. Remaining work before final submission
 
-1. **Competition portal submission:** `v3.0-final` (merged from `exp/v3-margin-tune` @ `404f3d8`, CI `51289295866`/`51289295888`/`51289295816` ALL `success`) is promoted to `master`; verify `master` GitHub Actions (`docs`, `test`, `gds` [`gds`+`viewer`+`gl_test`+`precheck`]) complete `success`, confirm public repo visibility and 3D viewer/datasheet rendering, and submit `https://github.com/harjag-21/jane-street-comp` (`master` / `v3.0-final`) via the official Jane Street / Tiny Tapeout submission form before **2027-01-18**.
+1. **Competition portal submission:** `master` holds frozen `v3.1-final` silicon (`79841eb` / `97f09bf`, `gds` `52322561309`) plus the zero-RTL-change `v3.1-submission` polish (`77d31dc`: `tools/protocol_dsl.py`, `7` post-fab stretch protocols = `22` verified configs, `docs/SUBMISSION_WRITEUP.md`, judge-first `README.md`; `docs` `52528639433`/`52528639925`, `test` `52528639440`/`52528639938`). Verify final `master` GitHub Actions (`docs`, `test`, `gds`) complete `success`, confirm public repo visibility and 3D viewer/datasheet rendering, and submit `https://github.com/harjag-21/jane-street-comp` before **2027-01-18**.
 2. **Optional external/physical target demonstration (if hardware available):** Exercise `tools/timing_explorer.py sweep --port <serial> --baud <rate>` against an FPGA/carrier-board target and record traces under `docs/evidence/`.
 
 ## 3. Claims that must still NOT be made
