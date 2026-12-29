@@ -84,6 +84,11 @@ jobs:
           vvp ci_artifacts/fpga.vvp | tee ci_artifacts/tb_fpga_artix7.log
           grep -q "^PASS:" ci_artifacts/tb_fpga_artix7.log
 
+          iverilog -g2012 -Wall -s tb_postfab_protocols -o ci_artifacts/postfab.vvp src/project.v src/protocol_sequencer.v test/tb_postfab_protocols.v > ci_artifacts/postfab_compile.log 2>&1
+          if [ -s ci_artifacts/postfab_compile.log ]; then cat ci_artifacts/postfab_compile.log; exit 1; fi
+          vvp ci_artifacts/postfab.vvp +VEC=test/postfab_vectors.hex | tee ci_artifacts/tb_postfab_protocols.log
+          grep -q "^PASS:" ci_artifacts/tb_postfab_protocols.log
+
       - name: Upload standalone RTL logs
         if: always()
         uses: actions/upload-artifact@v7
