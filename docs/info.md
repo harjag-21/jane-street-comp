@@ -23,14 +23,15 @@ You can also include images in this folder and reference them in the markdown. E
 
 ## How to test
 
-1. **Assemble and run protocol & v3.0 dual-lane examples (`tools/timing_explorer.py`, `tools/protocol_asm.py`):**
+1. **Assemble, compile with `ProtocolDSL`, and run 22 verified protocol configs (`tools/protocol_dsl.py`, `tools/timing_explorer.py`, `tools/protocol_asm.py`):**
+   - **7 zero-RTL-change post-fab stretch protocols (frozen `v3.1-final` GDS):** `python -m tools.postfab_stretch_eval --md-out docs/evidence/rtl-v31-postfab-stretch-protocols.md` verifies `USB 1.1 LS` (dual-lane `1.515 Mbps`, NRZI, bit-stuff, `CRC-5`), `CAN 2.0A` (strict OD, `CRC-15`, `ACK`), `IEEE 802.3 MDIO`, `Philips I2S`, `WS2812B`, `Quad-SPI`, and `SPI + HW CRC-16-CCITT` via independent pin-level Verilog decoders (`test/tb_postfab_protocols.v`).
    - **Self-contained v3.0 dual-lane demos:** `python tools/timing_explorer.py dual-demo --sim --mode selftest-2d` (zero-external-HW 2D scan), `selftest-ber` (384-trial hardware BER bathtub), `mitm` (SPI timing-fault injector), `bridge` (SPI->Mailbox->UART TX), and `concurrent` (SPI + UART + 32-entry LA), plus `ber-scan --sim --selftest` and `la-capture --sim --example spi-multibyte`.
-   - **Protocol examples:** `uart`, `uart-multibyte`, `uart-rx`, `crc8-tx` (TX FIFO + CRC-8 self-check), `spi`, `spi-multibyte`, `spi-mode1..3`, `spi-responder`, `spi-flash-target` (`WAIT_EDGE_GUARD` JEDEC `0x9F` + CS-glitch guard), `i2c-fast-compliant`, `i2c-multibyte`, `i2c-100k`, `i2c-target-addr`, `jtag`, `swd`, `ps2`, and `onewire`.
+   - **Core/v2/v3 protocol examples (15):** `uart`, `uart-multibyte`, `uart-rx`, `crc8-tx` (TX FIFO + CRC-8 self-check), `spi`, `spi-multibyte`, `spi-mode1..3`, `spi-responder`, `spi-flash-target` (`WAIT_EDGE_GUARD` JEDEC `0x9F` + CS-glitch guard), `i2c-fast-compliant`, `i2c-multibyte`, `i2c-100k`, `i2c-target-addr`, `jtag`, `swd`, `ps2`, and `onewire`.
    - `python tools/timing_explorer.py sweep --sim --delay-ns 23 --min-low 2 --max-low 8 --method sweep --out trace.jsonl --report report.md` & `replay trace.jsonl`
 2. **Run formal, unit, differential, and Cocotb suites:**
    - `python tools/formal_invariants.py` + `sby -f formal/protocol_sequencer.sby` (SymbiYosys bounded BMC depth 15 + unbounded k-induction SMT proofs on `protocol_sequencer.v`)
    - `python -m unittest discover -s tools -v` and `python -m unittest discover -s experiments -v`
-   - `iverilog -g2012 -Wall` benches: `tb_v1_sequencer`, `tb_jtag_tap`, `formal_sequencer`, `tb_fpga_artix7`
+   - `iverilog -g2012 -Wall` benches (`5/5`): `tb_v1_sequencer`, `tb_jtag_tap`, `formal_sequencer`, `tb_fpga_artix7`, and `tb_postfab_protocols`
    - Full Cocotb RTL & post-PnR functional GL tests (`16/16` across v1/v2/v3 + audit regressions): `cd test && make -B`
 3. **Hardware / FPGA:** `info.yaml` sets `clock_hz: 50000000` (`ui_in[2:1]=2'b11` for `115200` baud; `ui_in[4]` selects `FAST_BAUD`; `ui_in[3]` is `EXT_TRIG`; `fpga/artix7/tt_artix7_top.v` + `arty_a7_35t.xdc` map cleanly to Digilent Arty A7 with `SW[2]` on `C10`, `SYNTHESIS`/`XILINX_SYNTH` `BUFG`, and 2-FF reset-release synchronization).
 

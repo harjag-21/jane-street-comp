@@ -1236,6 +1236,34 @@ class TimingExplorerTests(unittest.TestCase):
         self.assertIn("delta_saturated=True", sat_md)
         self.assertIn("saturated the 8-bit RLE delta counter", sat_md)
 
+    def test_postfab_dsl_and_seven_stretch_protocols(self) -> None:
+        from pathlib import Path
+        import tempfile
+
+        from tools.postfab_stretch_eval import run_postfab_eval
+        from tools.protocol_dsl import build_all_postfab_programs, emit_postfab_hex
+
+        progs = build_all_postfab_programs()
+        self.assertEqual(len(progs), 8)  # 7 protocols (USB 1.1 LS is dual-lane)
+        for name, prog in progs.items():
+            self.assertLessEqual(prog.word_count, 64, f"{name} exceeded 64 words")
+            self.assertEqual(prog.safety["verdict"], "SAFE_TO_RUN", f"{name} not SAFE_TO_RUN")
+
+        repo_root = Path(__file__).resolve().parent.parent
+        committed_hex = (repo_root / "test" / "postfab_vectors.hex").read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory(prefix="pf_vec_chk_") as tmpdir:
+            regen_path = Path(tmpdir) / "postfab_vectors.hex"
+            emit_postfab_hex(regen_path)
+            self.assertEqual(
+                regen_path.read_text(encoding="utf-8"),
+                committed_hex,
+                "Committed test/postfab_vectors.hex is stale relative to tools/protocol_dsl.py",
+            )
+            report = run_postfab_eval(vec_path=regen_path)
+            self.assertEqual(report["protocol_count"], 7)
+            self.assertEqual(report["iverilog_wall_warnings"], 0)
+            self.assertIn("PASS: postfab 7/7 stretch protocols verified", report["pass_line"])
+
 
 if __name__ == "__main__":
     unittest.main()
