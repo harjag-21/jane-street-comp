@@ -130,7 +130,7 @@ All **25** configurations execute on the exact same frozen `79841eb` RTL. Config
 
 ### Layered Verification Stack (`v3.1-final` + Post-Fab Stretch)
 
-1. **SymbiYosys + Z3 SMT Formal Proofs (`formal/protocol_sequencer.sby`):** **Bounded BMC (depth 15) `DONE (PASS, rc=0)`** and **unbounded `prove` k-induction `DONE (PASS, rc=0)`** on `src/protocol_sequencer.v` (`formal_smt` job `161604086636`).
+1. **SymbiYosys + Z3 SMT Formal Proofs (`formal/protocol_sequencer.sby` & `formal/project_top.sby`):** Sequencer proof (`bmc` depth 15 + unbounded `prove` k-induction depth 5 on `src/protocol_sequencer.v`) **plus** top-level chip proof (`formal/project_formal_top.v`, `bmc` depth 10 + `prove` k-induction depth 3 on `tt_um_harjag_21_timing_explorer` covering reset/`ena` Hi-Z safety, scanner mutual exclusion, and both in-situ `u_lane0`/`u_lane1` whitebox SVA blocks). See the organized [Evidence Index](evidence/README.md).
 2. **Exhaustive RTL Invariant Checks (`tools/formal_invariants.py`):** `6/6` PASS (`0` counterexamples across `4,096` open-drain `SHIFT_TX`, `4,577` illegal opcodes, `16` budget classes, `255` `MARK`/capture collisions, `64` `WAIT_EDGE_GUARD` cases).
 3. **Differential Fuzzing & Contract Audit:** `150`-seed, `179,708`-cycle, **`0`-mismatch** ISA diff fuzz (`docs/evidence/rtl-phase4-isa-diff-report.md`) plus **`13/13`** `contract_audit.py` checks.
 4. **Standalone `iverilog -g2012 -Wall` (`0` warnings, `6/6` benches):** `tb_v1_sequencer` (`9/9`), `tb_jtag_tap` (`IDCODE=0x1a2b4d6f`), `formal_sequencer`, `tb_fpga_artix7`, **`tb_postfab_protocols`** (`7/7` independent pin-level decoders), and **`tb_unseen_protocols`** (`3/3` independent decoders: `NEC IR` baseband, `Manchester 1.000 Mbps`, `Microwire 93C46`).

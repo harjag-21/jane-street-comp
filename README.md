@@ -4,7 +4,7 @@
 
 Instead of hardwiring UART, SPI, or I²C blocks, `tt_um_harjag_21_timing_explorer` pairs **two synchronized `64 × 16`-word microsequencers** with a **wired-AND crossbar**, an **autonomous 1D / 2D / statistical BER bathtub scanner**, and a **32-entry RLE logic analyzer**. Load any protocol over UART via Python (`ProtocolDSL`), sweep its timing envelope on-chip, and read back pass rates and cycle-accurate edge captures.
 
-**[3D GDS Viewer](https://harjag-21.github.io/jane-street-comp/)** · **[Submission Write-Up](docs/SUBMISSION_WRITEUP.md)** · **[FPGA Bring-Up Kit](fpga/artix7/README.md)** · **[Provenance & Full Commands](docs/PROVENANCE_AND_COMMANDS.md)**
+**[3D GDS Viewer](https://harjag-21.github.io/jane-street-comp/)** · **[Submission Write-Up](docs/SUBMISSION_WRITEUP.md)** · **[Evidence Index](docs/evidence/README.md)** · **[FPGA Bring-Up Kit](fpga/artix7/README.md)** · **[Provenance & Full Commands](docs/PROVENANCE_AND_COMMANDS.md)**
 
 <p align="center">
   <a href="https://harjag-21.github.io/jane-street-comp/">
@@ -19,7 +19,10 @@ Instead of hardwiring UART, SPI, or I²C blocks, `tt_um_harjag_21_timing_explore
 Load a single `38`-word SPI Mode-0 program once, point it at a sharp or noisy target, and let the ASIC map the boundary autonomously (`tools/case_study_spi_flash.py` — RTL simulation @ `10 ns`/cyc sim clock, **not** measured silicon):
 
 <p align="center">
-  <img src="assets/case_study_spi_flash_envelope.png" alt="Autonomous Sharp Cliff and 640-Trial Noisy BER Bathtub Envelope" width="760">
+  <img src="assets/timing_explorer_demo.gif" alt="Animated Autonomous 640-Trial BER Bathtub Discovery and +2-Cycle 2-FF Sync Shift" width="760">
+</p>
+<p align="center">
+  <sub><a href="docs/evidence/case-study-spi-flash-envelope.md">Full sharp + noisy static figure &amp; data table (<code>case_study_spi_flash_envelope.png</code>)</a> · rendered from real RTL simulation via <code>tools/render_demo_gif.py</code></sub>
 </p>
 
 - **Sharp cliff (Panel A):** Recovers the exact `23 ns` delay boundary (`low_cycles = 3`) in **6 UART frames** vs `40` host-polled frames.
@@ -46,7 +49,7 @@ flowchart LR
 | Area | Highlight |
 |---|---|
 | **Physical ASIC** | IHP SG13CMOS5L `8×4` · `47,233` stdcells (`56.76%` util) · **`70.89 MHz` slow** / `112.22 MHz` typ / `163.11 MHz` fast r2r · **`+157.6 ps` hold** · `19.29 mW` @ `50 MHz` · **`0`** hard DRC/LVS/setup/hold errors · Precheck **`10/10` ✅** |
-| **Formal Proofs** | SymbiYosys + Z3 **bounded BMC (`depth 15`) + unbounded k-induction** on `protocol_sequencer.v`; `6/6` exhaustive invariants (`0` counterexamples across `9,487+` checks) |
+| **Formal Proofs** | SymbiYosys + Z3 **sequencer** (`protocol_sequencer.sby`: BMC `depth 15` + unbounded k-induction `depth 5`) **and top-level chip** (`project_top.sby`: BMC `depth 10` + k-induction `depth 3` over reset/`ena` Hi-Z, scanner mutual exclusion, & dual-lane whitebox SVA); `6/6` exhaustive invariants (`0` counterexamples across `9,487+` checks) |
 | **Verification** | **`16/16`** Cocotb RTL · **`16/16`** functional GL *(no SDF)* · **`6/6`** standalone `-Wall` benches · **`150`-seed `0`-mismatch** diff fuzz (`179,708` cyc) · **`32/32`** Python unit tests |
 | **Flexibility** | **`~18` distinct protocols (`25` verified configs)** — incl. **`10` added after silicon freeze** (`0` bytes changed in `src/` or `info.yaml`) |
 

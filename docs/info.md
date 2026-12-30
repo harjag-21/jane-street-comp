@@ -30,7 +30,7 @@ You can also include images in this folder and reference them in the markdown. E
    - **Core/v2/v3 protocol examples (15):** `uart`, `uart-multibyte`, `uart-rx`, `crc8-tx` (TX FIFO + CRC-8 self-check), `spi`, `spi-multibyte`, `spi-mode1..3`, `spi-responder`, `spi-flash-target` (`WAIT_EDGE_GUARD` JEDEC `0x9F` + CS-glitch guard), `i2c-fast-compliant`, `i2c-multibyte`, `i2c-100k`, `i2c-target-addr`, `jtag`, `swd`, `ps2`, and `onewire`.
    - `python tools/timing_explorer.py sweep --sim --delay-ns 23 --min-low 2 --max-low 8 --method sweep --out trace.jsonl --report report.md` & `replay trace.jsonl`
 2. **Run formal, unit, differential, and Cocotb suites:**
-   - `python tools/formal_invariants.py` + `sby -f formal/protocol_sequencer.sby` (SymbiYosys bounded BMC depth 15 + unbounded k-induction SMT proofs on `protocol_sequencer.v`)
+   - `python tools/formal_invariants.py` + `sby -f formal/protocol_sequencer.sby` (SymbiYosys BMC depth 15 + unbounded k-induction depth 5 on `protocol_sequencer.v`) + `sby -f formal/project_top.sby` (top-level BMC depth 10 + k-induction depth 3 on `tt_um_harjag_21_timing_explorer`)
    - `python -m unittest discover -s tools -v` and `python -m unittest discover -s experiments -v`
    - `iverilog -g2012 -Wall` benches (`6/6`): `tb_v1_sequencer`, `tb_jtag_tap`, `formal_sequencer`, `tb_fpga_artix7`, `tb_postfab_protocols`, and `tb_unseen_protocols`
    - Full Cocotb RTL & post-PnR functional GL tests (`16/16` across v1/v2/v3 + audit regressions): `cd test && make -B`
