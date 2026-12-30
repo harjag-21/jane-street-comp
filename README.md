@@ -51,7 +51,7 @@ flowchart LR
 | **Physical ASIC** | IHP SG13CMOS5L `8×4` · `47,233` stdcells (`56.76%` util) · **`70.89 MHz` slow** / `112.22 MHz` typ / `163.11 MHz` fast r2r · **`+157.6 ps` hold** · `19.29 mW` @ `50 MHz` · **`0`** hard DRC/LVS/setup/hold errors · Precheck **`10/10` ✅** |
 | **Formal Proofs** | SymbiYosys + Z3 **sequencer** (`protocol_sequencer.sby`: BMC `depth 15` + unbounded k-induction `depth 5`) **and top-level chip** (`project_top.sby`: BMC `depth 10` + k-induction `depth 3` over reset/`ena` Hi-Z, scanner mutual exclusion, & dual-lane whitebox SVA); `6/6` exhaustive invariants (`0` counterexamples across `9,487+` checks) |
 | **Verification** | **`16/16`** Cocotb RTL · **`16/16`** functional GL *(no SDF)* · **`6/6`** standalone `-Wall` benches · **`150`-seed `0`-mismatch** diff fuzz (`179,708` cyc) · **`32/32`** Python unit tests |
-| **Flexibility** | **`~18` distinct protocols (`25` verified configs)** — incl. **`10` added after silicon freeze** (`0` bytes changed in `src/` or `info.yaml`) |
+| **Flexibility** | **`~19` distinct protocols (`26` verified configs)** — incl. **`11` added after silicon freeze** (`0` bytes changed in `src/` or `info.yaml`) |
 
 ---
 
@@ -67,13 +67,13 @@ Our design intentionally trades SRAM macros for deterministic flop-backed `64 ×
 
 ---
 
-## `~18` Distinct Protocols (`25` Verified Configs — Frozen `v3.1-final` RTL)
+## `~19` Distinct Protocols (`26` Verified Configs — Frozen `v3.1-final` RTL)
 
 | Cohort | Protocols | On-Chip vs. Host-Encoded Boundary |
 |---|---|---|
 | **Core & v2/v3 (`15` configs)** | `UART TX/RX`, `SPI Modes 0–3`, `SPI Responder`, `SPI Flash Target` (`WAIT_EDGE_GUARD` `0x9F`), `I²C` (100k / 385k Fast + stretch + Target Addr), `JTAG IDCODE`, `ARM SWD`, `PS/2 RX`, `1-Wire`, `CRC-8 TX` | All executed on-chip (`CRC-8` computed in hardware) |
 | **Post-Fab Stretch (`7` configs)** | **`USB 1.1 LS`** (`1.515 Mbps`, dual-lane `D+/D-`, `SE0/J`), **`CAN 2.0A`** (`1.000 Mbps`, strict OD, live `ACK`), **`IEEE 802.3 MDIO`**, **`Philips I2S`**, **`WS2812B`**, **`Quad-SPI`**, **`SPI + HW CRC-16-CCITT`** | `CRC-16` computed in hardware on-chip; `USB LS` NRZI/stuff/`CRC-5` & `CAN` stuff/`CRC-15` are **host-compiled into the 8B TX FIFO**; `WS2812B` drives `uio[7]` scratch loopback; `MDIO` omits `TA` bit-1 error check ([report](docs/evidence/rtl-v31-postfab-stretch-protocols.md)) |
-| **Post-Freeze Porting Study (`3` configs)** | **`NEC IR`** baseband pulse-distance (`run_param`-scalable), **`Manchester 1.000 Mbps`** bi-phase, **`Microwire 93C46`** (active-HIGH `CS`, odd 9b cmd, 16b read) | Verified via independent pin-level Verilog decoders (`tb_unseen_protocols.v`); team-authored study, NEC IR is baseband envelope only ([report](docs/evidence/unseen-protocol-challenge.md)) |
+| **Post-Freeze Porting Study (`4` configs)** | **`NEC IR`** baseband pulse-distance (`59w`), **`Manchester 1.000 Mbps`** (`50w`), **`Microwire 93C46`** (`37w`), **`10BASE-T`-Style Diff Manchester** (`57w/lane`, dual-lane `TD+`/`TD-`, exact `3` cyc/half-bit, `0` skew, `TP_IDL=15` cyc) | Verified via independent pin-level decoders (`tb_unseen_protocols.v`); team-authored study; `10BASE-T`-style burst hits exact `10.000 Mbps` @ **`60.0 MHz`** (within `70.89 MHz` slow STA; `8.333 Mbps` @ nominal `50 MHz`), host-expanded `32`-bit FIFO burst, digital CMOS only ([report](docs/evidence/unseen-protocol-challenge.md)) |
 
 ---
 
@@ -92,13 +92,16 @@ prog = dsl.compile(verify=True)  # 12/64 words | SAFE_TO_RUN | 506/506 cycles
 ```
 
 ```bash
+# 0. One-command judge scoreboard (silicon diff, assets, links, 6/6 -Wall benches, 11 post-freeze DSL units)
+python -m tools.verify_submission
+
 # 1. Headline case study + code-density benchmark (generates plots & reports)
 python -m tools.case_study_spi_flash && python -m tools.code_density_benchmark
 
-# 2. Verify all 10 post-freeze protocols (7 stretch + 3 unplanned) via independent Verilog decoders
+# 2. Verify all 11 post-freeze protocols (7 stretch + 4 porting study) via independent Verilog decoders
 python -m tools.postfab_stretch_eval && python -m tools.unseen_protocol_challenge
 
-# 3. Run full Python test suites (tools 17/17 + experiments 15/15)
+# 3. Run full Python test suites (tools 18/18 + experiments 15/15)
 python -m unittest discover -s tools -v && python -m unittest discover -s experiments -v
 ```
 

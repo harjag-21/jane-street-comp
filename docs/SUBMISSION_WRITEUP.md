@@ -14,7 +14,7 @@ Most protocol-emulator entries maximize either raw protocol count or SRAM-backed
 
 Instead of hardcoding UART, SPI, or I²C state machines, the chip pairs a CRC-8/07 UART control plane with **two synchronized `64 × 16`-word deterministic microsequencers**, a per-pin **wired-AND crossbar**, an **autonomous 1D / 2D / statistical BER bathtub scanner**, and a **32-entry RLE hardware logic analyzer**. After tapeout, a single frozen `v3.1-final` die can:
 
-1. **Emulate `~18` distinct protocols (`25` verified configurations)** (`15` core/v2/v3 examples + `7` post-fab stretch protocols + `3` post-freeze unplanned porting-study protocols — **`10` added after hardening** with zero RTL changes: `USB 1.1 LS`, `CAN 2.0A`, `IEEE 802.3 MDIO`, `Philips I2S`, `WS2812B`, `Quad-SPI`, `SPI + HW CRC-16-CCITT`, `NEC IR` baseband, `Manchester 1.000 Mbps`, and `Microwire 93C46`), compiled from readable Python (`tools/protocol_dsl.py` / `tools/protocol_asm.py`) and gated by a static pre-load safety verifier. See [case-study-spi-flash-envelope.md](evidence/case-study-spi-flash-envelope.md), [code-density-benchmark.md](evidence/code-density-benchmark.md), and [unseen-protocol-challenge.md](evidence/unseen-protocol-challenge.md).
+1. **Emulate `~19` distinct protocols (`26` verified configurations)** (`15` core/v2/v3 examples + `7` post-fab stretch protocols + `4` post-freeze unplanned porting-study protocols — **`11` added after hardening** with zero RTL changes: `USB 1.1 LS`, `CAN 2.0A`, `IEEE 802.3 MDIO`, `Philips I2S`, `WS2812B`, `Quad-SPI`, `SPI + HW CRC-16-CCITT`, `NEC IR` baseband, `Manchester 1.000 Mbps`, `Microwire 93C46`, and `10BASE-T`-style diff Manchester), compiled from readable Python (`tools/protocol_dsl.py` / `tools/protocol_asm.py`) and gated by a static pre-load safety verifier. See [case-study-spi-flash-envelope.md](evidence/case-study-spi-flash-envelope.md), [code-density-benchmark.md](evidence/code-density-benchmark.md), and [unseen-protocol-challenge.md](evidence/unseen-protocol-challenge.md).
 2. **Sweep timing boundaries autonomously on-chip** — sweeping `run_param` / `run_param2` across 1D (`≤ 32`), single-load 2D (`≤ 16 × 32`), or statistical BER bathtub grids (`≤ 64` delay steps × `≤ 255` repeats with 16-bit Galois LFSR jitter) — reducing simulated host UART traffic by **`21.33×`** (1D) and **`12.41×`** (single-load 2D) versus trial-by-trial host polling.
 3. **Self-test and bridge protocols with zero external hardware** — coupling `Lane 0` and `Lane 1` through the internal wired-AND crossbar and 1-byte registered mailbox (`selftest-2d`, `selftest-ber`, `mitm` fault injector, `bridge` SPI→UART, and `concurrent` SPI + UART + 32-entry LA).
 
@@ -92,9 +92,9 @@ def build_crc16_frame(payload=(0x31, 0x32, 0x33, 0x34), hc=3):
 
 ---
 
-## 4. Complete `~18`-Protocol (`25`-Config) Verification Matrix (`v3.1-final`, Zero Hardcoded Protocol Blocks)
+## 4. Complete `~19`-Protocol (`26`-Config) Verification Matrix (`v3.1-final`, Zero Hardcoded Protocol Blocks)
 
-All **25** configurations execute on the exact same frozen `79841eb` RTL. Configurations **#16–#25** were added **after** `v3.1-final` GDS tapeout-readiness signoff with **`git diff 79841eb -- src/ info.yaml` completely empty** — see [`docs/evidence/rtl-v31-postfab-stretch-protocols.md`](evidence/rtl-v31-postfab-stretch-protocols.md) and [`docs/evidence/unseen-protocol-challenge.md`](evidence/unseen-protocol-challenge.md).
+All **26** configurations execute on the exact same frozen `79841eb` RTL. Configurations **#16–#26** were added **after** `v3.1-final` GDS tapeout-readiness signoff with **`git diff 79841eb -- src/ info.yaml` completely empty** — see [`docs/evidence/rtl-v31-postfab-stretch-protocols.md`](evidence/rtl-v31-postfab-stretch-protocols.md) and [`docs/evidence/unseen-protocol-challenge.md`](evidence/unseen-protocol-challenge.md).
 
 | # | Protocol Configuration | Role / Bus | Engine Features | Verification Evidence |
 |---:|---|---|---|---|
@@ -123,6 +123,7 @@ All **25** configurations execute on the exact same frozen `79841eb` RTL. Config
 | **23** | **`NEC IR Baseband`** *(porting study)* | **Pulse-distance (`run_param`-scalable)** | **TX FIFO `4 B`, `7× WAIT_PARAM`, `uio[7]` driven loopback *(baseband only)*** | **`tb_unseen_protocols.v` (`59w`, `00,ff,45,ba`)** |
 | **24** | **`Manchester 1.000 Mbps`** *(porting study)* | **Self-clocked bi-phase** | **TX FIFO `3 B`, exact `25/25` cyc half-bits, `uio[7]` driven loopback** | **`tb_unseen_protocols.v` (`50w`, `pre=0xa, 0xa53c`)** |
 | **25** | **`Microwire 93C46 Read`** *(porting study)* | **3-wire, active-HIGH `CS`** | **Odd 9b cmd (`0x195`), dummy `0`, 16b `OUT_SAMPLE` read** | **`tb_unseen_protocols.v` (`37w`, `0xbeef`)** |
+| **26** | **`10BASE-T`-Style Diff Manchester** *(porting study)* | **Dual-lane `TD+/TD-` (`10.000 Mbps` @ `60 MHz`, `8.333 Mbps` @ `50 MHz`)** | **`OP_START_DUAL(3)`, exact `3` cyc/half-bit, `0` skew, `TP_IDL=15` cyc; host-expanded `32b` burst *(digital CMOS only)*** | **`tb_unseen_protocols.v` (`57w/lane`, `55,55,d5,a5`)** |
 
 ---
 
@@ -133,9 +134,9 @@ All **25** configurations execute on the exact same frozen `79841eb` RTL. Config
 1. **SymbiYosys + Z3 SMT Formal Proofs (`formal/protocol_sequencer.sby` & `formal/project_top.sby`):** Sequencer proof (`bmc` depth 15 + unbounded `prove` k-induction depth 5 on `src/protocol_sequencer.v`) **plus** top-level chip proof (`formal/project_formal_top.v`, `bmc` depth 10 + `prove` k-induction depth 3 on `tt_um_harjag_21_timing_explorer` covering reset/`ena` Hi-Z safety, scanner mutual exclusion, and both in-situ `u_lane0`/`u_lane1` whitebox SVA blocks). See the organized [Evidence Index](evidence/README.md).
 2. **Exhaustive RTL Invariant Checks (`tools/formal_invariants.py`):** `6/6` PASS (`0` counterexamples across `4,096` open-drain `SHIFT_TX`, `4,577` illegal opcodes, `16` budget classes, `255` `MARK`/capture collisions, `64` `WAIT_EDGE_GUARD` cases).
 3. **Differential Fuzzing & Contract Audit:** `150`-seed, `179,708`-cycle, **`0`-mismatch** ISA diff fuzz (`docs/evidence/rtl-phase4-isa-diff-report.md`) plus **`13/13`** `contract_audit.py` checks.
-4. **Standalone `iverilog -g2012 -Wall` (`0` warnings, `6/6` benches):** `tb_v1_sequencer` (`9/9`), `tb_jtag_tap` (`IDCODE=0x1a2b4d6f`), `formal_sequencer`, `tb_fpga_artix7`, **`tb_postfab_protocols`** (`7/7` independent pin-level decoders), and **`tb_unseen_protocols`** (`3/3` independent decoders: `NEC IR` baseband, `Manchester 1.000 Mbps`, `Microwire 93C46`).
+4. **Standalone `iverilog -g2012 -Wall` (`0` warnings, `6/6` benches):** `tb_v1_sequencer` (`9/9`), `tb_jtag_tap` (`IDCODE=0x1a2b4d6f`), `formal_sequencer`, `tb_fpga_artix7`, **`tb_postfab_protocols`** (`7/7` independent pin-level decoders), and **`tb_unseen_protocols`** (`4/4` independent decoders: `NEC IR` baseband, `Manchester 1.000 Mbps`, `Microwire 93C46`, `10BASE-T`-style diff Manchester).
 5. **Cocotb RTL, Functional GL & Precheck:** **`16/16`** Cocotb RTL (`test/test.py`), **`16/16`** post-PnR functional gate-level netlist (`-DFUNCTIONAL`, **no SDF back-annotation**), and **`10/10`** Tiny Tapeout Precheck (incl. KLayout SG13CMOS5L DRC).
-6. **Host Suites:** `32/32` unit tests (`17/17` `tools/` incl. `test_postfab_dsl_and_seven_stretch_protocols` and `test_phase1_case_study_density_unseen_and_fpga_kit` + `15/15` `experiments/`).
+6. **Host Suites & One-Command Verifier:** `33/33` unit tests (`18/18` `tools/` + `15/15` `experiments/`) plus `python -m tools.verify_submission`.
 
 ### Negative Results Kept Honestly in the Record
 

@@ -37,9 +37,14 @@ python fpga/artix7/hw_bringup_demo.py --port COM5 --baud 115200 --target none --
 
 # With attached external target:
 python fpga/artix7/hw_bringup_demo.py --port COM5 --baud 115200 --target spi-flash  --out docs/evidence/fpga/spi_flash
-python fpga/artix7/hw_bringup_demo.py --port COM5 --baud 115200 --target i2c-eeprom --out docs/evidence/fpga/i2c_eeprom
+python fpga/artix7/hw_bringup_demo.py --port COM5 --baud 115200 --target spi-scan   --expect 0xEF --out docs/evidence/fpga/spi_scan
+python fpga/artix7/hw_bringup_demo.py --port COM5 --baud 115200 --target spi-ber    --expect 0xEF --out docs/evidence/fpga/spi_ber
+python fpga/artix7/hw_bringup_demo.py --port COM5 --baud 115200 --target i2c-eeprom --i2c-addr 0x50 --out docs/evidence/fpga/i2c_eeprom
+python fpga/artix7/hw_bringup_demo.py --port COM5 --baud 115200 --target i2c-sweep  --i2c-addr 0x50 --out docs/evidence/fpga/i2c_sweep
 python fpga/artix7/hw_bringup_demo.py --port COM5 --baud 115200 --target ws2812b    --out docs/evidence/fpga/ws2812b
 ```
+
+> **Physical timing-cliff recipe:** On `i2c-sweep`, start with `10 kΩ` pull-ups on `JA1`/`JA2` (slower RC rise time triggers an early physical NACK/corruption cliff in the `run_param=248→10` sweep), then swap to `2.2 kΩ` pull-ups and re-run to observe the cliff shift upward in frequency. On `spi-ber`, optionally place `1 kΩ` series + `100 pF` to GND on `MISO` (`JA4`) to expose a real physical transition band and compare `sync_mask=0x00` vs `0x08` (`+2` cycles).
 
 ---
 
@@ -80,7 +85,7 @@ python fpga/artix7/hw_bringup_demo.py --port COM5 --baud 115200 --target ws2812b
 ## Physical FPGA Measurement (`evidence_class: fpga_measured`)
 - **Board / Part:** Digilent Arty A7-35T (`xc7a35ticsg324-1L`)
 - **Vivado version & build slack:** WNS = ___ ns, WHS = ___ ns, LUTs = ___, FFs = ___
-- **Git commit / RTL tag:** `5730095` / frozen `v3.1-final` (`79841eb`)
+- **Git commit / RTL tag:** *(record `git rev-parse --short HEAD`)* / frozen `v3.1-final` (`79841eb`)
 - **Bare-board crossbar self-test:** 2D = ___/64 pass, BER = ___/320 pass (`counts = [...]`)
 - **Attached target(s) tested:** W25Q__ (`JEDEC ID = 0x______`), 24C02 (`ACK/NACK`), WS2812B
 - **PulseView capture & board photo paths:** `docs/evidence/fpga/...`

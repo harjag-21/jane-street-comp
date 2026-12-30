@@ -1,4 +1,6 @@
-# Timing Boundary Explorer — Project Status Report
+# Timing Boundary Explorer — Historical Project Status Snapshot (2026-11-16)
+
+> **Historical snapshot notice:** This report captures the project as of `v3.1-final` / `v3.1-submission` (`22` configs, `30/30` tests, `4/4` benches). For the **current** judge-facing submission summary (`~19` distinct / `26` verified configs, `6/6` standalone `-Wall` benches, both SymbiYosys proofs, animated BER demo, and turnkey Arty A7-35T kit), see [README.md](../README.md), [SUBMISSION_WRITEUP.md](SUBMISSION_WRITEUP.md), and the [Evidence Index](evidence/README.md).
 
 **Updated:** v3.1 Flagship (`v3.1-final` on `master`, merged from `exp/v3-audit-fixes` @ `97f09bf`; original historical report date `2026-11-16`)  
 **Repository:** `Jane Street ASIC` (`master` / `v3.1-final` holds the audit-hardened `0`-lint, `70.89 MHz` slow / `+157.6 ps` fast hold build; `v3.0-final` preserves `1a5a5fa` / `404f3d8`, `exp/v3-flagship` preserves `6b78801`, and `v2.0-final` preserves `412e6d0`)  
