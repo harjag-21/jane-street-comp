@@ -22,12 +22,6 @@ from pathlib import Path
 import sys
 from typing import Any, Dict, List
 
-import matplotlib
-
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-import numpy as np
-
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
@@ -184,6 +178,12 @@ def run_case_study() -> Dict[str, Any]:
 
 
 def save_plot(data: Dict[str, Any], out_path: Path) -> None:
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    import numpy as np
+
     plt.rcParams.update({"font.size": 10, "axes.grid": True, "grid.alpha": 0.3})
     fig, (ax0, ax1) = plt.subplots(1, 2, figsize=(11.2, 4.3), dpi=150)
 

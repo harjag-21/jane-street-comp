@@ -11,12 +11,6 @@ from pathlib import Path
 import sys
 from typing import Any, Dict, List, Optional
 
-import matplotlib
-
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-import numpy as np
-
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
@@ -121,7 +115,13 @@ def collect_benchmark_rows() -> List[Dict[str, Any]]:
 
 
 def save_plot(rows: List[Dict[str, Any]], out_path: Path) -> None:
-    plt.rcParams.update({"font.size": 9.5, "axes.grid": True, "axis.grid": True, "grid.alpha": 0.28}) if False else plt.rcParams.update({"font.size": 9.5, "axes.grid": True, "grid.alpha": 0.28})
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    import numpy as np
+
+    plt.rcParams.update({"font.size": 9.5, "axes.grid": True, "grid.alpha": 0.28})
     labels = [r["protocol"] for r in rows][::-1]
     unr = np.array([r["unrolled_words"] for r in rows][::-1])
     v31 = np.array([r["v31_words"] for r in rows][::-1])
