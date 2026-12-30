@@ -1264,6 +1264,49 @@ class TimingExplorerTests(unittest.TestCase):
             self.assertEqual(report["iverilog_wall_warnings"], 0)
             self.assertIn("PASS: postfab 7/7 stretch protocols verified", report["pass_line"])
 
+    def test_phase1_case_study_density_unseen_and_fpga_kit(self) -> None:
+        import importlib.util
+        from pathlib import Path
+        import tempfile
+
+        from tools.code_density_benchmark import collect_benchmark_rows
+        from tools.unseen_protocol_challenge import emit_unseen_hex, run_unseen_eval
+
+        # 1. Code-density rows compile & fit <= 64w
+        rows = collect_benchmark_rows()
+        self.assertEqual(len(rows), 9)
+        self.assertTrue(all(r["fits_64_v31"] for r in rows))
+        self.assertGreaterEqual(sum(1 for r in rows if not r["fits_64_unrolled"]), 4)
+
+        # 2. Unseen 3-protocol porting study hex sync + independent Verilog bench
+        repo_root = Path(__file__).resolve().parent.parent
+        committed_hex = (repo_root / "test" / "unseen_vectors.hex").read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory(prefix="unseen_chk_") as tmpdir:
+            regen = Path(tmpdir) / "unseen_vectors.hex"
+            emit_unseen_hex(regen)
+            self.assertEqual(
+                regen.read_text(encoding="utf-8"),
+                committed_hex,
+                "Committed test/unseen_vectors.hex is stale relative to tools/unseen_protocol_challenge.py",
+            )
+            rep = run_unseen_eval(vec_path=regen)
+            self.assertEqual(rep["protocol_count"], 3)
+            self.assertEqual(rep["iverilog_wall_warnings"], 0)
+            self.assertIn("PASS: unseen 3/3 post-freeze protocols verified", rep["pass_line"])
+
+        # 3. Turnkey Arty A7 FPGA bring-up runner works cleanly in --sim mode
+        spec = importlib.util.spec_from_file_location(
+            "hw_bringup_demo", repo_root / "fpga" / "artix7" / "hw_bringup_demo.py"
+        )
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        hw_rep = mod.run_bringup(port=None, baud=115200, use_sim=True, target="none", out_dir=None)
+        self.assertEqual(hw_rep["evidence_class"], "rtl_simulated")
+        self.assertEqual(hw_rep["ping_v3"]["lanes"], 2)
+        self.assertGreater(hw_rep["selftest_2d"]["total_pass"], 0)
+        self.assertGreater(hw_rep["selftest_ber"]["total_pass"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
