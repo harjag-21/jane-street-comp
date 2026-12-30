@@ -8,7 +8,8 @@ Appendix backing the lean story-first [README.md](../README.md) with full commit
 
 | Milestone / Tag | Commit(s) | Key Result | GitHub Actions / Artifacts |
 |---|---|---|---|
-| **Phase 1b Polish (`exp/phase1b-top-formal-and-gif`)** | *(current branch -> `master`)* | Zero RTL changes (`git diff 79841eb -- src/ info.yaml` empty). Adds top-level SymbiYosys proof (`formal/project_top.sby` + `formal/project_formal_top.v`), animated RTL demo GIF (`assets/timing_explorer_demo.gif`, `98 KB`), and organized [`docs/evidence/README.md`](evidence/README.md). | `docs` + `test` (`4/4`, incl. both SBY proofs) |
+| **Tier 1 + Tier 3 Polish (`exp/tier1-tier3-topclass-polish`)** | *(current branch -> `master`)* | Zero RTL changes (`git diff 79841eb -- src/ info.yaml` empty). Fixes 3 Arty A7 kit bugs (`spi-flash`, `spi-scan`, UG903 XDC clock) + adds `spi-ber`/`i2c-sweep` tested in `--sim`; adds `10BASE-T`-style diff Manchester (`57w/lane`, `3` cyc/half-bit, `0` skew); adds `tools/verify_submission.py` & `requirements.txt`; syncs stale docs & repo metadata. | `docs` + `test` (`4/4`, incl. `verify_submission`) |
+| **Phase 1b Polish (`exp/phase1b-top-formal-and-gif`)** | `43c4cd6` -> `7fbcaf3` | Zero RTL changes (`git diff 79841eb -- src/ info.yaml` empty). Adds top-level SymbiYosys proof (`formal/project_top.sby` + `formal/project_formal_top.v`), animated RTL demo GIF (`assets/timing_explorer_demo.gif`, `98 KB`), and organized [`docs/evidence/README.md`](evidence/README.md). | `docs` `52732526376`, `test` `52732526320` (`4/4`, all 4 SBY tasks `DONE (PASS, rc=0)`) |
 | **Phase 1 Polish (`exp/phase1-story-and-experiments`)** | `f7587ff` -> `b220d51` | Zero RTL changes (`git diff 79841eb -- src/ info.yaml` empty). Adds headline SPI-flash case study, RP2040 PIO code-density benchmark, 3-protocol post-freeze porting study (`~18` distinct / `25` configs), turnkey Arty A7-35T FPGA kit, lean `README.md`. | `docs` `52727279745`, `test` `52727279730` (`4/4`, `6/6` standalone benches) |
 | **Post-Fab Audit Polish (`master`)** | `5730095` | Repo-hosted `assets/gds_render_preview.jpg` (`302 KB`, fixes Camo 25 MB limit), Mermaid `<br/>`, honest host-vs-on-chip encoding notes, stale doc sync. | `docs` `52533887183`, `test` `52533887180` (`4/4`), `gds` `52533887173` (`4/4`: `gds`, `precheck`, `gl_test`, `viewer`) — ALL `success` |
 | **`v3.1-submission` (tag)** | `77d31dc` (`978cbe9`) | Zero RTL changes. Adds `tools/protocol_dsl.py`, 7 post-fab stretch protocols (`tb_postfab_protocols.v`), `docs/SUBMISSION_WRITEUP.md`. | `docs` `52528639433`/`52528639925`, `test` `52528639440`/`52528639938` (`4/4`) `success` |
@@ -28,6 +29,9 @@ Appendix backing the lean story-first [README.md](../README.md) with full commit
 ### Phase 1 Experiments & Evidence Generators
 
 ```bash
+# One-command judge scoreboard (silicon diff, assets, links, 6/6 -Wall benches, 11 post-freeze DSL units)
+python -m tools.verify_submission
+
 # Headline SPI-flash timing-envelope case study (sharp cliff + 640-trial noisy BER + 2-FF sync shift)
 python -m tools.case_study_spi_flash --plot-out assets/case_study_spi_flash_envelope.png --md-out docs/evidence/case-study-spi-flash-envelope.md
 

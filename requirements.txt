@@ -1,0 +1,17 @@
+# Timing Boundary Explorer — Python Dependencies
+#
+# Core toolchain (`tools/` & `experiments/`), `tools/verify_submission.py`, and
+# standalone Verilog simulations require ONLY Python 3.11+ stdlib and `iverilog`.
+
+# CI / Cocotb verification dependencies (mirrors test/requirements.txt)
+pytest==8.4.2
+cocotb==2.0.1
+
+# Optional: plot & animated GIF generators (tools/case_study_spi_flash.py,
+# tools/code_density_benchmark.py, tools/render_demo_gif.py)
+# matplotlib>=3.8
+# numpy>=1.26
+# pillow>=10.0
+
+# Optional: physical FPGA / USB-UART hardware runs (fpga/artix7/hw_bringup_demo.py --port)
+# pyserial>=3.5

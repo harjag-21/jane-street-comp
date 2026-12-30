@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-/* Independent pin-level Verilog verification bench for 3 unplanned post-freeze
+/* Independent pin-level Verilog verification bench for 4 unplanned post-freeze
  * protocols running on frozen v3.1-final Timing Boundary Explorer RTL:
  *   1. NEC IR Baseband Pulse-Distance (addr=0x00, cmd=0x45 -> [00, FF, 45, BA], LSB-first)
  *   2. IEEE 802.3 Manchester 1.000 Mbps (4b 1010 preamble + 16b 0xA53C)
  *   3. Microwire 93C46 3-Wire EEPROM Read (active-HIGH CS, odd 9-bit cmd, dummy 0, 16-bit 0xBEEF)
+ *   4. 10BASE-T-Style Diff Manchester TX (dual-lane TD+/TD-, 3 cyc/half-bit, 0 skew, TP_IDL)
  */
 `timescale 1ns/1ps
 `default_nettype none
@@ -37,7 +38,7 @@ module tb_unseen_protocols;
   initial clk = 1'b0;
   always #(CLK_HALF_NS) clk = ~clk;
 
-  reg [15:0]   vec [0:255];
+  reg [15:0]   vec [0:511];
   reg [1023:0] vec_path;
 
   integer   fail_cnt;
@@ -260,15 +261,15 @@ module tb_unseen_protocols;
     reg [31:0] dec_word;
     reg        done_nec;
     begin
-      nlen     = vec[224];
-      fifo_len = vec[225];
-      for (i = 0; i < 4; i = i + 1) exp_b[i] = vec[226 + i][7:0];
+      nlen     = vec[384];
+      fifo_len = vec[385];
+      for (i = 0; i < 4; i = i + 1) exp_b[i] = vec[386 + i][7:0];
 
       hard_reset();
       send_cmd(8'h22, 8'h00, 8'h00, 8'h81, 8'h00);
       send_cmd(8'h22, 8'h01, 8'h80, 8'h00, 8'h00);
       load_slot(0, nlen);
-      push_fifo_slot(192, fifo_len);
+      push_fifo_slot(320, fifo_len);
 
       agc_cyc  = 0;
       ldr_cyc  = 0;
@@ -343,7 +344,7 @@ module tb_unseen_protocols;
       check_eq("NEC byte1 ~addr", dec_word[15:8], exp_b[1]);
       check_eq("NEC byte2 cmd",  dec_word[23:16], exp_b[2]);
       check_eq("NEC byte3 ~cmd", dec_word[31:24], exp_b[3]);
-      $display("OK [1/3] NEC IR baseband: frame=%02x,%02x,%02x,%02x AGC=%0dcyc LDR=%0dcyc STOP=%0dcyc",
+      $display("OK [1/4] NEC IR baseband: frame=%02x,%02x,%02x,%02x AGC=%0dcyc LDR=%0dcyc STOP=%0dcyc",
                dec_word[7:0], dec_word[15:8], dec_word[23:16], dec_word[31:24], agc_cyc, ldr_cyc, stop_cyc);
     end
   endtask
@@ -357,16 +358,16 @@ module tb_unseen_protocols;
     reg [3:0]  dec_pre;
     reg        done_man, h0, h1;
     begin
-      mlen     = vec[230];
-      fifo_len = vec[231];
-      exp_pay  = vec[232];
+      mlen     = vec[390];
+      fifo_len = vec[391];
+      exp_pay  = vec[392];
       half_cyc = 25;
 
       hard_reset();
       send_cmd(8'h22, 8'h00, 8'h00, 8'h81, 8'h00);
       send_cmd(8'h22, 8'h01, 8'h80, 8'h00, 8'h00);
       load_slot(64, mlen);
-      push_fifo_slot(200, fifo_len);
+      push_fifo_slot(328, fifo_len);
 
       dec_pre  = 4'd0;
       dec_pay  = 16'd0;
@@ -409,7 +410,7 @@ module tb_unseen_protocols;
       second_h = half_cyc;
       check_eq("Manchester preamble", dec_pre, 4'hA);
       check_eq("Manchester payload",  dec_pay, exp_pay);
-      $display("OK [2/3] Manchester 1.000 Mbps: pre=0x%01x payload=0x%04x (%0d/%0d cyc half-bits)",
+      $display("OK [2/4] Manchester 1.000 Mbps: pre=0x%01x payload=0x%04x (%0d/%0d cyc half-bits)",
                dec_pre, dec_pay, first_h, second_h);
     end
   endtask
@@ -423,8 +424,8 @@ module tb_unseen_protocols;
     reg [7:0] ev0, ev1;
     reg       prev_sk, done_mw;
     begin
-      mw_len   = vec[233];
-      exp_cmd9 = vec[234];
+      mw_len   = vec[393];
+      exp_cmd9 = vec[394];
       mw_data  = 16'hBEEF;
 
       hard_reset();
@@ -479,8 +480,100 @@ module tb_unseen_protocols;
       check_eq("Microwire RX HI", ev0, 8'hBE);
       check_eq("Microwire RX LO", ev1, 8'hEF);
       en_mw_tgt = 1'b0;
-      $display("OK [3/3] Microwire 93C46 Read: CS=HIGH cmd9=0x%03x data=0x%02x%02x",
+      $display("OK [3/4] Microwire 93C46 Read: CS=HIGH cmd9=0x%03x data=0x%02x%02x",
                cap_cmd9, ev0, ev1);
+    end
+  endtask
+
+  // -------------------------------------------------------------------------
+  // 4. 10BASE-T-Style Differential Manchester (dual-lane TD+/TD-, 3 cyc/half-bit)
+  // -------------------------------------------------------------------------
+  task automatic run_10baset_diff_test;
+    integer len_pos, len_neg, fifo_len, hb, c, tp_cyc, skew_errs, seam_errs, code_errs, b_idx, o_idx;
+    reg [7:0] exp_oct [0:3];
+    reg [7:0] dec_oct [0:3];
+    reg       hb_val  [0:63];
+    reg       ref_bit, h0, h1, done_eth;
+    begin
+      len_pos  = vec[395];
+      len_neg  = vec[396];
+      fifo_len = vec[397];
+      for (o_idx = 0; o_idx < 4; o_idx = o_idx + 1) begin
+        exp_oct[o_idx] = vec[398 + o_idx][7:0];
+        dec_oct[o_idx] = 8'h00;
+      end
+
+      hard_reset();
+      // Load Lane 0 (TD+ on uio[0])
+      send_cmd(8'h22, 8'h00, 8'h00, 8'h01, 8'h02);
+      load_slot(192, len_pos);
+      push_fifo_slot(336, fifo_len);
+      // Load Lane 1 (TD- on uio[1])
+      send_cmd(8'h22, 8'h00, 8'h01, 8'h01, 8'h02);
+      load_slot(256, len_neg);
+      push_fifo_slot(344, fifo_len);
+
+      skew_errs = 0;
+      seam_errs = 0;
+      code_errs = 0;
+      tp_cyc    = 0;
+      done_eth  = 1'b0;
+
+      fork
+        begin
+          // Launch Lane 0 & Lane 1 on the exact same clock edge via OP_START_DUAL(3)
+          send_cmd(8'h23, 8'h03, 8'h00, 8'h00, 8'h00);
+          wait_for_done(2000);
+          done_eth = 1'b1;
+        end
+        begin
+          // Sync to first active differential half-bit (OE=2'b11 and TD+ ^ TD- === 1)
+          while (!(uio_oe[1:0] === 2'b11 && (uio_out[0] ^ uio_out[1]) === 1'b1) && !done_eth) begin
+            @(posedge clk);
+          end
+          for (hb = 0; hb < 64; hb = hb + 1) begin
+            ref_bit = uio_out[0];
+            hb_val[hb] = ref_bit;
+            for (c = 0; c < 3; c = c + 1) begin
+              if ((uio_out[0] ^ uio_out[1]) !== 1'b1 || uio_oe[1:0] !== 2'b11) begin
+                skew_errs = skew_errs + 1;
+              end
+              if (uio_out[0] !== ref_bit) begin
+                seam_errs = seam_errs + 1;
+              end
+              @(posedge clk);
+            end
+          end
+          // Verify TP_IDL (TD+=1, TD-=0) holds for exact 15 cycles, then returns to 0/0
+          while (uio_oe[1:0] === 2'b11 && uio_out[1:0] === 2'b01 && !done_eth) begin
+            tp_cyc = tp_cyc + 1;
+            @(posedge clk);
+          end
+        end
+      join
+
+      for (b_idx = 0; b_idx < 32; b_idx = b_idx + 1) begin
+        h0 = hb_val[b_idx * 2];
+        h1 = hb_val[b_idx * 2 + 1];
+        if (h0 === h1) begin
+          code_errs = code_errs + 1;
+        end
+        // IEEE 802.3 Manchester: (1,0)->0, (0,1)->1, LSB-first within each octet
+        dec_oct[b_idx / 8][b_idx % 8] = h1;
+      end
+
+      check_eq("10BASE-T skew_errs", skew_errs, 0);
+      check_eq("10BASE-T seam_errs", seam_errs, 0);
+      check_eq("10BASE-T code_errs", code_errs, 0);
+      check_eq("10BASE-T TP_IDL cyc", tp_cyc, 15);
+      for (o_idx = 0; o_idx < 4; o_idx = o_idx + 1) begin
+        if (dec_oct[o_idx] !== exp_oct[o_idx]) begin
+          $display("FAIL: 10BASE-T octet %0d got=0x%02x exp=0x%02x", o_idx, dec_oct[o_idx], exp_oct[o_idx]);
+          fail_cnt = fail_cnt + 1;
+        end
+      end
+      $display("OK [4/4] 10BASE-T diff Manchester: octets=%02x,%02x,%02x,%02x (64 half-bits x 3 cyc, 0 skew, TP_IDL=%0d cyc)",
+               dec_oct[0], dec_oct[1], dec_oct[2], dec_oct[3], tp_cyc);
     end
   endtask
 
@@ -495,9 +588,10 @@ module tb_unseen_protocols;
     run_nec_ir_test();
     run_manchester_test();
     run_microwire_test();
+    run_10baset_diff_test();
 
     if (fail_cnt == 0) begin
-      $display("PASS: unseen 3/3 post-freeze protocols verified on frozen v3.1-final silicon (NEC-IR, Manchester-1Mbps, Microwire-93C46)");
+      $display("PASS: unseen 4/4 post-freeze protocols verified on frozen v3.1-final silicon (NEC-IR, Manchester-1Mbps, Microwire-93C46, 10BASE-T-Diff)");
       $finish;
     end else begin
       $display("FAIL: unseen protocols had %0d error(s)", fail_cnt);

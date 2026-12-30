@@ -4,10 +4,11 @@
 ## 100 MHz System Clock -> internal /2 divider creates 50 MHz core clock (BUFG under SYNTHESIS/XILINX_SYNTH)
 set_property -dict { PACKAGE_PIN E3    IOSTANDARD LVCMOS33 } [get_ports { clk_100mhz }];
 create_clock -add -name sys_clk_pin -period 10.00 -waveform {0 5} [get_ports { clk_100mhz }];
-create_generated_clock -name core_clk_50m -source [get_ports { clk_100mhz }] -divide_by 2 [get_pins u_clk50_bufg/O];
+create_generated_clock -name core_clk_50m -source [get_pins clk_50mhz_reg/C] -divide_by 2 [get_pins clk_50mhz_reg/Q];
 
 ## Reset (CPU_RESET button is active-low)
 set_property -dict { PACKAGE_PIN C2    IOSTANDARD LVCMOS33 } [get_ports { rst_btn_n }];
+set_false_path -from [get_ports { rst_btn_n }];
 
 ## USB-UART Bridge (FTDI UART TXD/RXD from Arty A7 perspective)
 set_property -dict { PACKAGE_PIN A9    IOSTANDARD LVCMOS33 } [get_ports { uart_rx }];
@@ -20,6 +21,7 @@ set_property -dict { PACKAGE_PIN A8    IOSTANDARD LVCMOS33 } [get_ports { sw_bau
 set_property -dict { PACKAGE_PIN C11   IOSTANDARD LVCMOS33 } [get_ports { sw_baud_sel[1] }];
 set_property -dict { PACKAGE_PIN C10   IOSTANDARD LVCMOS33 } [get_ports { sw_fast_baud }];
 set_property -dict { PACKAGE_PIN D9    IOSTANDARD LVCMOS33 } [get_ports { ext_trig }];
+set_false_path -from [get_ports { sw_baud_sel[*] sw_fast_baud ext_trig }];
 
 ## Status LEDs (`uo_out[7:1]`): LD0=trial_active, LD1=prog_valid, LD2..3=eng_state,
 ## LD4=event_overflow, LD5=scan_active, LD6=scan_done (LD0..LD3 onboard + RGB/JA spare)

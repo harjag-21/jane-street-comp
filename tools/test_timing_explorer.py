@@ -1290,11 +1290,11 @@ class TimingExplorerTests(unittest.TestCase):
                 "Committed test/unseen_vectors.hex is stale relative to tools/unseen_protocol_challenge.py",
             )
             rep = run_unseen_eval(vec_path=regen)
-            self.assertEqual(rep["protocol_count"], 3)
+            self.assertEqual(rep["protocol_count"], 4)
             self.assertEqual(rep["iverilog_wall_warnings"], 0)
-            self.assertIn("PASS: unseen 3/3 post-freeze protocols verified", rep["pass_line"])
+            self.assertIn("PASS: unseen 4/4 post-freeze protocols verified", rep["pass_line"])
 
-        # 3. Turnkey Arty A7 FPGA bring-up runner works cleanly in --sim mode
+        # 3. Turnkey Arty A7 FPGA bring-up runner works cleanly across ALL --target modes in --sim
         spec = importlib.util.spec_from_file_location(
             "hw_bringup_demo", repo_root / "fpga" / "artix7" / "hw_bringup_demo.py"
         )
@@ -1306,6 +1306,27 @@ class TimingExplorerTests(unittest.TestCase):
         self.assertEqual(hw_rep["ping_v3"]["lanes"], 2)
         self.assertGreater(hw_rep["selftest_2d"]["total_pass"], 0)
         self.assertGreater(hw_rep["selftest_ber"]["total_pass"], 0)
+
+        # Verify every external target demo mode in simulation (no skipped dead code)
+        for tgt in ("spi-flash", "i2c-eeprom", "ws2812b", "spi-scan", "spi-ber", "i2c-sweep"):
+            t_rep = mod.run_bringup(
+                port=None, baud=115200, use_sim=True, target=tgt, expect_val=0xEF, i2c_addr=0x50, out_dir=None
+            )
+            tr = t_rep["target_result"]
+            self.assertIsNotNone(tr, f"{tgt} returned None")
+            if tgt == "spi-flash":
+                # 1-byte MODE_SPI sim returns 0xEF on byte 0 and holds bit0=1 (0xFF) on dummy bytes 1..3
+                self.assertEqual(tr["rx_bytes"], [0xEF, 0xFF, 0xFF, 0xFF])
+                self.assertEqual(tr["jedec_id_hex"], "0xFFFFFF")
+                self.assertGreater(tr["la_entries"], 0)
+            elif tgt == "i2c-eeprom":
+                self.assertTrue(tr["acked"])
+            elif tgt == "spi-scan":
+                self.assertIsNotNone(tr["first_pass_param"])
+            elif tgt == "spi-ber":
+                self.assertEqual(tr["sync_shift_cycles"], 2)
+            elif tgt == "i2c-sweep":
+                self.assertTrue(all(row["acked"] for row in tr["curves"]["raw_0x00"]))
 
     def test_phase1b_top_formal_gif_and_evidence_index(self) -> None:
         from pathlib import Path

@@ -34,7 +34,7 @@ All experiments below ran on the **exact frozen `v3.1-final` RTL (`79841eb`)** w
 | [`case-study-spi-flash-envelope.md`](case-study-spi-flash-envelope.md) | RTL simulation | Headline case study: sharp `23 ns` cliff (`6` UART frames) + `640`-trial noisy `37 ± 9 ns` BER scan (`8` frames = **`320×` fewer** vs `2,560` host-polled) + [`case_study_spi_flash_envelope.png`](../../assets/case_study_spi_flash_envelope.png) |
 | [`code-density-benchmark.md`](code-density-benchmark.md) | Static / compiled ISA | `9/9` full standalone frames fit `64` words (`5/9` overflow unrolled base-ISA), honest RP2040 PIO inner-loop references + [`code_density_comparison.png`](../../assets/code_density_comparison.png) |
 | [`rtl-v31-postfab-stretch-protocols.md`](rtl-v31-postfab-stretch-protocols.md) | RTL simulation (`-Wall`) | `7/7` post-fab stretch protocols verified via independent Verilog decoders (`USB 1.1 LS`, `CAN 2.0A`, `MDIO`, `I2S`, `WS2812B`, `Quad-SPI`, `SPI + HW CRC-16-CCITT`) |
-| [`unseen-protocol-challenge.md`](unseen-protocol-challenge.md) | RTL simulation (`-Wall`) | `3/3` post-freeze porting-study protocols (`NEC IR` baseband `59w`, `Manchester 1.000 Mbps` `50w`, `Microwire 93C46` `37w`) → **`~18` distinct / `25` configs** |
+| [`unseen-protocol-challenge.md`](unseen-protocol-challenge.md) | RTL simulation (`-Wall`) | `4/4` post-freeze porting-study protocols (`NEC IR` baseband `59w`, `Manchester 1.000 Mbps` `50w`, `Microwire 93C46` `37w`, `10BASE-T`-style diff Manchester `57w/lane` @ `3` cyc/half-bit) → **`~19` distinct / `26` configs** |
 
 ---
 
