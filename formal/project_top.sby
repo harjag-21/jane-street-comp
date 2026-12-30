@@ -1,0 +1,21 @@
+[tasks]
+bmc
+prove
+
+[options]
+bmc: mode bmc
+bmc: depth 10
+prove: mode prove
+prove: depth 3
+
+[engines]
+smtbmc z3
+
+[script]
+read -formal protocol_sequencer.v project.v project_formal_top.v
+prep -top project_formal_top
+
+[files]
+src/protocol_sequencer.v
+src/project.v
+formal/project_formal_top.v

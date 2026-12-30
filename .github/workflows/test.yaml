@@ -94,6 +94,9 @@ jobs:
           vvp ci_artifacts/unseen.vvp +VEC=test/unseen_vectors.hex | tee ci_artifacts/tb_unseen_protocols.log
           grep -q "^PASS:" ci_artifacts/tb_unseen_protocols.log
 
+          iverilog -g2012 -Wall -s project_formal_top -o ci_artifacts/proj_formal.vvp src/protocol_sequencer.v src/project.v formal/project_formal_top.v > ci_artifacts/proj_formal_compile.log 2>&1
+          if [ -s ci_artifacts/proj_formal_compile.log ]; then cat ci_artifacts/proj_formal_compile.log; exit 1; fi
+
       - name: Upload standalone RTL logs
         if: always()
         uses: actions/upload-artifact@v7
@@ -210,6 +213,8 @@ jobs:
           mkdir -p ci_artifacts
           sby -f formal/protocol_sequencer.sby 2>&1 | tee ci_artifacts/formal_sby.log
           grep -q "DONE (PASS, rc=0)" ci_artifacts/formal_sby.log
+          sby -f formal/project_top.sby 2>&1 | tee ci_artifacts/formal_project_top_sby.log
+          grep -q "DONE (PASS, rc=0)" ci_artifacts/formal_project_top_sby.log
 
       - name: Upload SymbiYosys logs
         if: always()
@@ -218,5 +223,8 @@ jobs:
           name: formal-smt-logs
           path: |
             ci_artifacts/formal_sby.log
+            ci_artifacts/formal_project_top_sby.log
             formal/protocol_sequencer_bmc/logfile.txt
             formal/protocol_sequencer_prove/logfile.txt
+            formal/project_top_bmc/logfile.txt
+            formal/project_top_prove/logfile.txt

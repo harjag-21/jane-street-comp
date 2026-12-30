@@ -1,6 +1,6 @@
 # Provenance, Reproduction Commands & Hardening Archive
 
-Appendix backing the lean story-first [README.md](../README.md) with full commit/CI provenance and reproducible commands for `tt_um_harjag_21_timing_explorer`.
+Appendix backing the lean story-first [README.md](../README.md) with full commit/CI provenance and reproducible commands for `tt_um_harjag_21_timing_explorer`. For a structured guide to all logs and reports under `docs/evidence/`, see the [Evidence Index](evidence/README.md).
 
 ---
 
@@ -8,7 +8,8 @@ Appendix backing the lean story-first [README.md](../README.md) with full commit
 
 | Milestone / Tag | Commit(s) | Key Result | GitHub Actions / Artifacts |
 |---|---|---|---|
-| **Phase 1 Polish (`exp/phase1-story-and-experiments`)** | *(current branch -> `master`)* | Zero RTL changes (`git diff 79841eb -- src/ info.yaml` empty). Adds headline SPI-flash case study, RP2040 PIO code-density benchmark, 3-protocol post-freeze porting study (`~18` distinct / `25` configs), turnkey Arty A7-35T FPGA kit, lean `README.md`. | `docs` + `test` (`4/4`, `6/6` standalone benches) |
+| **Phase 1b Polish (`exp/phase1b-top-formal-and-gif`)** | *(current branch -> `master`)* | Zero RTL changes (`git diff 79841eb -- src/ info.yaml` empty). Adds top-level SymbiYosys proof (`formal/project_top.sby` + `formal/project_formal_top.v`), animated RTL demo GIF (`assets/timing_explorer_demo.gif`, `98 KB`), and organized [`docs/evidence/README.md`](evidence/README.md). | `docs` + `test` (`4/4`, incl. both SBY proofs) |
+| **Phase 1 Polish (`exp/phase1-story-and-experiments`)** | `f7587ff` -> `b220d51` | Zero RTL changes (`git diff 79841eb -- src/ info.yaml` empty). Adds headline SPI-flash case study, RP2040 PIO code-density benchmark, 3-protocol post-freeze porting study (`~18` distinct / `25` configs), turnkey Arty A7-35T FPGA kit, lean `README.md`. | `docs` `52727279745`, `test` `52727279730` (`4/4`, `6/6` standalone benches) |
 | **Post-Fab Audit Polish (`master`)** | `5730095` | Repo-hosted `assets/gds_render_preview.jpg` (`302 KB`, fixes Camo 25 MB limit), Mermaid `<br/>`, honest host-vs-on-chip encoding notes, stale doc sync. | `docs` `52533887183`, `test` `52533887180` (`4/4`), `gds` `52533887173` (`4/4`: `gds`, `precheck`, `gl_test`, `viewer`) — ALL `success` |
 | **`v3.1-submission` (tag)** | `77d31dc` (`978cbe9`) | Zero RTL changes. Adds `tools/protocol_dsl.py`, 7 post-fab stretch protocols (`tb_postfab_protocols.v`), `docs/SUBMISSION_WRITEUP.md`. | `docs` `52528639433`/`52528639925`, `test` `52528639440`/`52528639938` (`4/4`) `success` |
 | **`v3.1-final` (frozen silicon tag)** | `79841eb` (RTL `97f09bf`) | Audit fixes (`7b scan_idx` for `ber_steps=64`, `load_active` guard, `virt_bus` mask, async LA, FPGA `C10`/`BUFG`, CLI verifier/deadlines). **`70.89 MHz` slow**, **`112.22 MHz` typ**, **`163.11 MHz` fast r2r**, **`+157.6 ps` hold**, `56.76%` util, `47,233` stdcells, `19.286 mW` @ `50 MHz`, `0` lint/hard errors (`24` slow/`0` typ/`0` fast slew, `2` cap, `19` fanout). | Branch `52257814672`/`52257814669`/`52257814780`, `master` `52322561324`/`52322561348`/`52322561309`, tag `52322562920`/`52322562954`/`52322562961` — ALL `success` |
@@ -29,6 +30,9 @@ Appendix backing the lean story-first [README.md](../README.md) with full commit
 ```bash
 # Headline SPI-flash timing-envelope case study (sharp cliff + 640-trial noisy BER + 2-FF sync shift)
 python -m tools.case_study_spi_flash --plot-out assets/case_study_spi_flash_envelope.png --md-out docs/evidence/case-study-spi-flash-envelope.md
+
+# Animated demo GIF rendered from real RTL simulation data (requires matplotlib + Pillow)
+python -m tools.render_demo_gif --out assets/timing_explorer_demo.gif
 
 # Code-density benchmark (64-word microsequencer vs unrolled base-ISA vs RP2040 PIO refs)
 python -m tools.code_density_benchmark --plot-out assets/code_density_comparison.png --md-out docs/evidence/code-density-benchmark.md
@@ -70,8 +74,9 @@ python tools/run_showcase.py --md-out docs/evidence/SHOWCASE_WALKTHROUGH.md
 cd test && make -B
 ```
 
-### SymbiYosys Formal Proof (`formal/protocol_sequencer.sby`)
+### SymbiYosys Formal Proofs (`formal/protocol_sequencer.sby` & `formal/project_top.sby`)
 
 ```bash
-sby -f formal/protocol_sequencer.sby   # bounded BMC (depth 15) + unbounded k-induction (prove) via smtbmc z3
+sby -f formal/protocol_sequencer.sby   # sequencer BMC (depth 15) + unbounded k-induction (depth 5) via smtbmc z3
+sby -f formal/project_top.sby          # top-level chip BMC (depth 10) + k-induction (depth 3) + dual-lane whitebox SVA
 ```

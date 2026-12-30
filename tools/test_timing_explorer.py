@@ -1307,6 +1307,27 @@ class TimingExplorerTests(unittest.TestCase):
         self.assertGreater(hw_rep["selftest_2d"]["total_pass"], 0)
         self.assertGreater(hw_rep["selftest_ber"]["total_pass"], 0)
 
+    def test_phase1b_top_formal_gif_and_evidence_index(self) -> None:
+        from pathlib import Path
+        import tools.render_demo_gif as render_demo_gif
+
+        # 1. stdlib-safe lazy import & helper functions
+        self.assertEqual(render_demo_gif._status_label(1.0), "PASS")
+        self.assertEqual(render_demo_gif._status_label(0.5), "TRANS")
+        self.assertEqual(render_demo_gif._status_label(0.0), "FAIL")
+
+        repo_root = Path(__file__).resolve().parent.parent
+        # 2. Animated demo GIF exists, valid GIF89a header, < 800 KB
+        gif_path = repo_root / "assets" / "timing_explorer_demo.gif"
+        self.assertTrue(gif_path.is_file())
+        self.assertLess(gif_path.stat().st_size, 800 * 1024)
+        self.assertEqual(gif_path.read_bytes()[:6], b"GIF89a")
+
+        # 3. Top-level formal wrapper/config & evidence index exist
+        self.assertTrue((repo_root / "formal" / "project_formal_top.v").is_file())
+        self.assertTrue((repo_root / "formal" / "project_top.sby").is_file())
+        self.assertTrue((repo_root / "docs" / "evidence" / "README.md").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()
